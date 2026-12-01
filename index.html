@@ -86,7 +86,7 @@
 
 <div class="game-area">
   <div id="lobby" class="overlay">
-    <h3 style="margin:0 0 10px;">🏀 실시간 농구 자동 매칭</h3>
+    <h3 style="margin:0 0 10px;">🏀 실시간 농구 1:1 대전</h3>
     <div class="box">
       <div class="row">
         <label><span>힘 (몸싸움/스틸)</span> <span id="v_str">5</span></label>
@@ -100,7 +100,7 @@
         <label><span>점프 (블락)</span> <span id="v_jmp">5</span></label>
         <input type="range" id="jmp" min="1" max="10" value="5" oninput="capStats('jmp')">
       </div>
-      <button id="readyBtn" class="btn-ready" onclick="sendReady()">게임 시작하기 (MATCH)</button>
+      <button id="readyBtn" class="btn-ready" onclick="sendReady()">게임 시작</button>
     </div>
   </div>
   <canvas id="game" width="960" height="620"></canvas>
@@ -143,9 +143,8 @@ socket.on('connect', () => {
   document.getElementById('roleBadge').style.color = '#4ade80';
 });
 socket.on('roleAssigned', (role) => {
-  document.getElementById('roleBadge').textContent = `${role}P 접속 완료 (상대 매칭 대기 중)`;
+  document.getElementById('roleBadge').textContent = `${role}P 접속됨`;
 });
-socket.on('roomFull', () => alert('현재 게임 중인 방이 꽉 찼습니다. 잠시 후 다시 시도해주세요.'));
 socket.on('gameStart', () => document.getElementById('lobby').classList.add('hidden'));
 socket.on('playerLeft', () => { alert('상대방이 퇴장했습니다.'); location.reload(); });
 socket.on('stateUpdate', (state) => {
@@ -156,9 +155,7 @@ socket.on('stateUpdate', (state) => {
 
 function sendReady() {
   document.getElementById('readyBtn').disabled = true;
-  document.getElementById('readyBtn').textContent = '매칭 찾는 중...';
-  
-  // 방 코드 없이 기본 자동 매칭 이벤트 전송
+  document.getElementById('readyBtn').textContent = '연결 중...';
   socket.emit('submitSetup', {
     strength: parseInt(document.getElementById('str').value),
     speed: parseInt(document.getElementById('spd').value),
