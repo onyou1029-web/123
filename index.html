@@ -150,9 +150,8 @@
   </div>
 </div>
 
-<script src="/socket.io/socket.io.js"></script>
-<script>
-const socket = io();
+<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+const socket = io("https://one23-1-b7oq.onrender.com");
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 
