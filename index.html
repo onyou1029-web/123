@@ -41,6 +41,7 @@
   .btn-ready {
     width: 100%; padding: 12px; background: #22c55e; border: none; border-radius: 8px;
     color: white; font-weight: 800; font-size: 16px; cursor: pointer; margin-top: 10px;
+    pointer-events: auto; z-index: 40;
   }
   .btn-ready:disabled { background: #64748b; }
   .touch-controls { position: fixed; inset: 0; pointer-events: none; z-index: 20; }
@@ -139,14 +140,30 @@ function capStats(changed) {
 }
 
 socket.on('connect', () => {
+  console.log('Connected to server:', socket.id);
   document.getElementById('roleBadge').textContent = '서버 연결 완료!';
   document.getElementById('roleBadge').style.color = '#4ade80';
 });
+
+socket.on('connect_error', (err) => {
+  console.error('Connection error:', err);
+  document.getElementById('roleBadge').textContent = '서버 연결 실패';
+  document.getElementById('roleBadge').style.color = '#f87171';
+});
+
 socket.on('roleAssigned', (role) => {
   document.getElementById('roleBadge').textContent = `${role}P 접속됨`;
 });
-socket.on('gameStart', () => document.getElementById('lobby').classList.add('hidden'));
-socket.on('playerLeft', () => { alert('상대방이 퇴장했습니다.'); location.reload(); });
+
+socket.on('gameStart', () => {
+  document.getElementById('lobby').classList.add('hidden');
+});
+
+socket.on('playerLeft', () => { 
+  alert('상대방이 퇴장했습니다.'); 
+  location.reload(); 
+});
+
 socket.on('stateUpdate', (state) => {
   latestState = state;
   document.getElementById('s1').textContent = state.scores[1];
@@ -154,8 +171,10 @@ socket.on('stateUpdate', (state) => {
 });
 
 function sendReady() {
-  document.getElementById('readyBtn').disabled = true;
-  document.getElementById('readyBtn').textContent = '연결 중...';
+  const btn = document.getElementById('readyBtn');
+  btn.disabled = true;
+  btn.textContent = '서버 통신 중...';
+  
   socket.emit('submitSetup', {
     strength: parseInt(document.getElementById('str').value),
     speed: parseInt(document.getElementById('spd').value),
