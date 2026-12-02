@@ -32,6 +32,10 @@
     background: #0f172a; border: 2px solid #22c55e; color: #86efac;
     border-radius: 8px; padding: 7px 12px; font-size: 14px; font-weight: 700;
   }
+  .ping-badge {
+    background: #1e293b; border: 1px solid #475569; color: #94a3b8;
+    border-radius: 8px; padding: 7px 10px; font-size: 12px; font-weight: 700;
+  }
   .btn {
     background: #1e293b; color: #f8fafc; border: 2px solid #475569;
     border-radius: 8px; padding: 8px 14px; font-size: 14px; font-weight: 600;
@@ -98,6 +102,7 @@
     </div>
     <div class="controls">
       <div class="role-badge" id="myRoleBadge">서버 연결 중...</div>
+      <div class="ping-badge" id="pingBadge">PING: -- ms</div>
       <div class="score-box score-1p">1P: <span id="scoreVal1">0</span></div>
       <div class="score-box score-2p">2P: <span id="scoreVal2">0</span></div>
       <button id="switchHandBtn" class="btn btn-hand" type="button">
@@ -173,13 +178,35 @@
 
 <script>
 const SERVER_URL = "https://one23-1-b7oq.onrender.com";
-const socket = typeof io !== "undefined" ? io(SERVER_URL) : null;
+const socket = typeof io !== "undefined" ? io(SERVER_URL, {
+  transports: ["websocket", "polling"]
+}) : null;
 
-let myRole = 0; // 1: 1P(호스트), 2: 2P(게스트), 0: 관전자
+let myRole = 0;
 let isReady = false;
 let gameStarted = false;
 
+let netSendTimer = 0;
+const NET_SEND_INTERVAL = 1 / 30;
+
+// 상대방 추측 항법(Dead Reckoning) + 보간용 상태 저장 객체
+const remoteTarget = {
+  hasData: false,
+  x: 0, y: 0, z: 0,
+  vx: 0, vy: 0, vz: 0,
+  angle: 0,
+  timeSincePacket: 0
+};
+
+const ballTarget = {
+  hasData: false,
+  x: 0, y: 0, z: 0,
+  vx: 0, vy: 0, vz: 0,
+  timeSincePacket: 0
+};
+
 const myRoleBadge = document.getElementById("myRoleBadge");
+const pingBadge = document.getElementById("pingBadge");
 const roomStatusBanner = document.getElementById("roomStatusBanner");
 const readyBtn = document.getElementById("readyBtn");
 const setupTitle = document.getElementById("setupTitle");
@@ -191,6 +218,18 @@ if (!socket) {
   myRoleBadge.textContent = "❌ 서버 스크립트 로드 실패";
   roomStatusBanner.textContent = "Render 서버(https://one23-1-b7oq.onrender.com)가 깨어나는 중입니다. 30초 후 새로고침해 주세요.";
 } else {
+  setInterval(() => {
+    if (socket.connected) {
+      socket.emit("pingCheck", performance.now());
+    }
+  }, 2000);
+
+  socket.on("pongCheck", (clientTime) => {
+    const rtt = Math.round(performance.now() - clientTime);
+    pingBadge.textContent = `PING: ${rtt} ms`;
+    pingBadge.style.color = rtt < 80 ? "#4ade80" : (rtt < 160 ? "#facc15" : "#f87171");
+  });
+
   socket.on("assignRole", ({ role }) => {
     myRole = role;
     if (role === 1) {
@@ -256,16 +295,26 @@ if (!socket) {
     const remoteP = players[remoteIdx];
     if (!remoteP) return;
 
-    remoteP.x = data.x;
-    remoteP.y = data.y;
-    remoteP.z = data.z;
+    if (!remoteTarget.hasData) {
+      remoteP.x = data.x;
+      remoteP.y = data.y;
+      remoteP.z = data.z;
+      remoteP.angle = data.angle;
+      remoteTarget.hasData = true;
+    }
+
+    remoteTarget.x = data.x;
+    remoteTarget.y = data.y;
+    remoteTarget.z = data.z;
+    remoteTarget.vx = data.vx;
+    remoteTarget.vy = data.vy;
+    remoteTarget.vz = data.vz || 0;
+    remoteTarget.angle = data.angle;
+    remoteTarget.timeSincePacket = 0;
+
     remoteP.vx = data.vx;
     remoteP.vy = data.vy;
-    remoteP.angle = data.angle;
-    remoteP.phase = data.phase;
-    remoteP.dribblePhase = data.dribblePhase;
     remoteP.dribbleHand = data.dribbleHand;
-    remoteP.handBlend = data.handBlend;
     remoteP.shooting = data.shooting;
     remoteP.blocking = data.blocking;
     remoteP.shotCharge = data.shotCharge;
@@ -279,9 +328,22 @@ if (!socket) {
 
   socket.on("remoteWorldState", (data) => {
     if (myRole === 1) return;
-    ball.x = data.ball.x;
-    ball.y = data.ball.y;
-    ball.z = data.ball.z;
+
+    if (!ballTarget.hasData) {
+      ball.x = data.ball.x;
+      ball.y = data.ball.y;
+      ball.z = data.ball.z;
+      ballTarget.hasData = true;
+    }
+
+    ballTarget.x = data.ball.x;
+    ballTarget.y = data.ball.y;
+    ballTarget.z = data.ball.z;
+    ballTarget.vx = data.ball.vx || 0;
+    ballTarget.vy = data.ball.vy || 0;
+    ballTarget.vz = data.ball.vz || 0;
+    ballTarget.timeSincePacket = 0;
+
     ball.owner = data.ball.owner;
     ball.state = data.ball.state;
 
@@ -1159,43 +1221,135 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
   }
 }
 
-function resolvePlayerCollisions() {
-  const p1 = players[0];
-  const p2 = players[1];
-  const dx = p2.x - p1.x;
-  const dy = p2.y - p1.y;
-  const dist = Math.hypot(dx, dy);
-  const minDist = 65;
+// 외삽(Dead Reckoning) + 보간(Interpolation) + 60fps 자체 애니메이션 재생
+function updateRemoteSmooth(dt) {
+  const posLerp = 1 - Math.exp(-16 * dt);
+  const angleLerp = 1 - Math.exp(-18 * dt);
 
-  if (dist < minDist && dist > 0) {
-    const overlap = (minDist - dist);
-    const nx = dx / dist;
-    const ny = dy / dist;
+  if ((myRole === 1 || myRole === 2) && remoteTarget.hasData) {
+    const remoteP = players[myRole === 1 ? 1 : 0];
+    remoteTarget.timeSincePacket += dt;
 
-    if (p1.z === 0 && p2.z === 0) {
-      const s1 = p1.strength || 5;
-      const s2 = p2.strength || 5;
-      const diff = (s1 - s2) / 10;
-      const ratio1 = Math.max(0.1, Math.min(0.9, 0.5 - diff * 0.6));
-      const ratio2 = 1 - ratio1;
+    // 패킷 수신 후 최대 0.15초까지는 속도 벡터를 따라 목표 위치를 계속 전진(외삽)
+    const extrapDt = remoteTarget.timeSincePacket < 0.15 ? dt : 0;
+    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
+    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
 
-      const pushForce = 55 * Math.abs(s1 - s2);
-      p1.vx -= nx * pushForce * (s2 > s1 ? 0.4 : 0);
-      p1.vy -= ny * pushForce * (s2 > s1 ? 0.4 : 0);
-      p2.vx += nx * pushForce * (s1 > s2 ? 0.4 : 0);
-      p2.vy += ny * pushForce * (s1 > s2 ? 0.4 : 0);
+    if (Math.hypot(remoteTarget.x - remoteP.x, remoteTarget.y - remoteP.y) > 250) {
+      remoteP.x = remoteTarget.x;
+      remoteP.y = remoteTarget.y;
+    } else {
+      remoteP.x += (remoteTarget.x - remoteP.x) * posLerp;
+      remoteP.y += (remoteTarget.y - remoteP.y) * posLerp;
+    }
+    remoteP.z += (remoteTarget.z - remoteP.z) * posLerp;
 
-      p1.x -= nx * overlap * ratio1 * 1.6;
-      p1.y -= ny * overlap * ratio1 * 1.6;
-      p2.x += nx * overlap * ratio2 * 1.6;
-      p2.y += ny * overlap * ratio2 * 1.6;
+    let angleDiff = remoteTarget.angle - remoteP.angle;
+    while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+    while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+    remoteP.angle += angleDiff * angleLerp;
+
+    // 상대방 다리·팔·공 드리블 애니메이션을 매 프레임(60fps) 자체 재생
+    const speedNow = Math.hypot(remoteP.vx, remoteP.vy);
+    const actualRunning = remoteP.isRunningRemote && !remoteP.isExhausted;
+    const dribbleRate = 6.2 + (speedNow / remoteP.runSpeed) * 5.5;
+    remoteP.dribblePhase += dribbleRate * dt;
+
+    const handBlendFactor = 1 - Math.exp(-(remoteP.betweenTimer > 0 ? 40 : 14) * dt);
+    remoteP.handBlend += (remoteP.dribbleHand - remoteP.handBlend) * handBlendFactor;
+
+    if (speedNow > 10 && !remoteP.shooting && !remoteP.isFake) {
+      if (actualRunning) {
+        remoteP.phase += 11.2 * dt * Math.max(0.75, speedNow / remoteP.runSpeed);
+      } else {
+        remoteP.phase += 7.2 * dt * Math.min(speedNow / remoteP.walkSpeed, 1.0);
+      }
+    }
+  }
+
+  // 2P 화면에서 공 위치도 외삽 + 부드러운 보간 적용
+  if (myRole !== 1 && ballTarget.hasData) {
+    ballTarget.timeSincePacket += dt;
+    const extrapDt = ballTarget.timeSincePacket < 0.15 ? dt : 0;
+
+    if (ball.owner !== null) {
+      // 공을 누군가 들고 있으면 해당 플레이어의 손 위치로 바로 계산해 1프레임의 오차도 없앰
+      const activeOwner = players[ball.owner - 1];
+      const dirX = Math.cos(activeOwner.angle);
+      const dirY = Math.sin(activeOwner.angle);
+      const rightX = -dirY;
+      const rightY = dirX;
+      const activeRunning = (activeOwner.id === myRole ? keys.shift : activeOwner.isRunningRemote) && !activeOwner.isExhausted;
+
+      if (activeOwner.shooting || activeOwner.isFake) {
+        ball.x = activeOwner.x + dirX * 12;
+        ball.y = activeOwner.y + dirY * 12;
+        ball.z = activeOwner.z + 94;
+      } else {
+        const crossAmount = Math.abs(activeOwner.handBlend);
+        const dribbleBounce = Math.abs(Math.sin(activeOwner.dribblePhase));
+        const forwardOffset = 22 + (1 - crossAmount) * 6;
+        const sideOffset = 20 * activeOwner.handBlend;
+
+        ball.x = activeOwner.x + dirX * forwardOffset + rightX * sideOffset;
+        ball.y = activeOwner.y + dirY * forwardOffset + rightY * sideOffset;
+        ball.z = (11 + dribbleBounce * (activeRunning ? 26 : 20)) * (0.65 + 0.35 * crossAmount);
+      }
+    } else {
+      ballTarget.x += ballTarget.vx * extrapDt;
+      ballTarget.y += ballTarget.vy * extrapDt;
+      ballTarget.z = Math.max(12, ballTarget.z + ballTarget.vz * extrapDt);
+      ballTarget.vz -= 680 * extrapDt;
+
+      if (Math.hypot(ballTarget.x - ball.x, ballTarget.y - ball.y) > 300) {
+        ball.x = ballTarget.x;
+        ball.y = ballTarget.y;
+        ball.z = ballTarget.z;
+      } else {
+        ball.x += (ballTarget.x - ball.x) * posLerp;
+        ball.y += (ballTarget.y - ball.y) * posLerp;
+        ball.z += (ballTarget.z - ball.z) * posLerp;
+      }
     }
   }
 }
 
+// 내 캐릭터(me)만 밀어내어 상대방 좌표가 내 화면에서 떨리는 현상 방지
+function resolveMyCollision(me, other) {
+  const dx = other.x - me.x;
+  const dy = other.y - me.y;
+  const dist = Math.hypot(dx, dy);
+  const minDist = 65;
+
+  if (dist < minDist && dist > 0 && me.z === 0 && other.z === 0) {
+    const overlap = (minDist - dist);
+    const nx = dx / dist;
+    const ny = dy / dist;
+
+    const sMe = me.strength || 5;
+    const sOther = other.strength || 5;
+    const diff = (sMe - sOther) / 10;
+    const myRatio = Math.max(0.15, Math.min(0.85, 0.5 - diff * 0.6));
+
+    const pushForce = 55 * Math.max(0, sOther - sMe);
+    me.vx -= nx * pushForce * 0.4;
+    me.vy -= ny * pushForce * 0.4;
+
+    me.x -= nx * overlap * myRatio * 1.4;
+    me.y -= ny * overlap * myRatio * 1.4;
+  }
+}
+
 function update(dt) {
+  updateRemoteSmooth(dt);
+
+  netSendTimer += dt;
+  const shouldSendNet = netSendTimer >= NET_SEND_INTERVAL;
+  if (shouldSendNet) netSendTimer = 0;
+
   if (myRole === 1 || myRole === 2) {
     const me = players[myRole - 1];
+    const other = players[myRole === 1 ? 1 : 0];
     let dx = 0, dy = 0;
     if (!me.shooting && !me.isFake) {
       if (keys.w) dy -= 1;
@@ -1204,19 +1358,27 @@ function update(dt) {
       if (keys.d) dx += 1;
     }
     updateSinglePlayer(me, dx, dy, keys.shift, dt);
-    resolvePlayerCollisions();
+    resolveMyCollision(me, other);
 
-    if (socket) {
-      socket.emit("playerState", {
-        x: me.x, y: me.y, z: me.z,
-        vx: me.vx, vy: me.vy, angle: me.angle,
-        phase: me.phase, dribblePhase: me.dribblePhase,
-        dribbleHand: me.dribbleHand, handBlend: me.handBlend,
-        shooting: me.shooting, blocking: me.blocking,
-        shotCharge: me.shotCharge, shotReleased: me.shotReleased,
-        isFake: me.isFake, betweenTimer: me.betweenTimer,
-        stamina: me.stamina, isExhausted: me.isExhausted,
-        isRunning: keys.shift
+    if (socket && shouldSendNet) {
+      socket.volatile.emit("playerState", {
+        x: Math.round(me.x * 10) / 10,
+        y: Math.round(me.y * 10) / 10,
+        z: Math.round(me.z * 10) / 10,
+        vx: Math.round(me.vx),
+        vy: Math.round(me.vy),
+        vz: Math.round(me.vz),
+        angle: Math.round(me.angle * 100) / 100,
+        dribbleHand: me.dribbleHand,
+        shooting: me.shooting,
+        blocking: me.blocking,
+        shotCharge: Math.round(me.shotCharge * 100) / 100,
+        shotReleased: me.shotReleased,
+        isFake: me.isFake,
+        betweenTimer: Math.round(me.betweenTimer * 100) / 100,
+        stamina: Math.round(me.stamina),
+        isExhausted: me.isExhausted,
+        isRunning: !!keys.shift
       });
     }
   }
@@ -1356,9 +1518,18 @@ function update(dt) {
     for (let i = 0; i < 2; i++) netSway[i] = Math.max(0, netSway[i] - dt * 1.1);
     if (shotFeedback.timer > 0) shotFeedback.timer = Math.max(0, shotFeedback.timer - dt);
 
-    if (socket) {
-      socket.emit("worldState", {
-        ball: { x: ball.x, y: ball.y, z: ball.z, owner: ball.owner, state: ball.state },
+    if (socket && shouldSendNet) {
+      socket.volatile.emit("worldState", {
+        ball: {
+          x: Math.round(ball.x * 10) / 10,
+          y: Math.round(ball.y * 10) / 10,
+          z: Math.round(ball.z * 10) / 10,
+          vx: Math.round(ball.vx),
+          vy: Math.round(ball.vy),
+          vz: Math.round(ball.vz),
+          owner: ball.owner,
+          state: ball.state
+        },
         scores: scores,
         shotFeedback: shotFeedback,
         netSway: netSway
