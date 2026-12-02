@@ -343,10 +343,30 @@ if (!socket) {
         victim.shotReleased = false;
       }
       shotFeedback = { text: action.newOwner + "P STEAL! ⚡", color: "#fbbf24", timer: 1.0 };
+    } else if (action.type === "syncBallEvent" && myRole !== 1) {
+      if (typeof action.shotId === "number" && action.shotId < activeShotId) return;
+      ball.x = action.x;
+      ball.y = action.y;
+      ball.z = action.z;
+      ball.vx = action.vx;
+      ball.vy = action.vy;
+      ball.vz = action.vz;
+      ball.state = action.state || ball.state;
+      ball.scoredThisShot = !!action.scoredThisShot;
+      if (action.wasBlocked) ball.wasBlocked = true;
+      ballTarget.hasData = true;
+      ballTarget.x = ball.x;
+      ballTarget.y = ball.y;
+      ballTarget.z = ball.z;
+      ballTarget.vx = ball.vx;
+      ballTarget.vy = ball.vy;
+      ballTarget.vz = ball.vz;
+      ballTarget.timeSincePacket = 0;
     } else if (action.type === "syncShotLaunch" && myRole !== 1) {
       ball.owner = null;
       ball.lastShooter = action.shooter;
       ball.state = "flying";
+      ball.inShotSequence = true;
       ball.scoredThisShot = false;
       ball.wasBlocked = false;
       ball.isPerfectShot = !!action.isPerfectShot;
@@ -418,36 +438,19 @@ if (!socket) {
     if (myRole === 1) return;
 
     const packetShotId = data.ball.shotId || 0;
-    const isStalePacketFromBeforeMyShot = (localShotGraceTimer > 0 && packetShotId < activeShotId);
+    const isStalePacketFromBeforeMyShot = ((localShotGraceTimer > 0 || ball.inShotSequence) && packetShotId < activeShotId);
 
-    // 슛이 공중 비행 중(ball.state === "flying")일 때는 지연된 worldState 좌표로 덮어쓰지 않아 공중 끊김을 원천 차단!
-    // 단, 블락당했거나(wasBlocked), 누군가 리바운드를 잡았거나(owner !== null), 림 판정이 끝난 루즈볼(state === "loose" && packetShotId >= activeShotId)일 때만 서버 상태로 전환
-    const hostEndedFlight = (
-      !isStalePacketFromBeforeMyShot &&
-      (
-        data.ball.wasBlocked ||
-        data.ball.owner !== null ||
-        (data.ball.state === "loose" && (ball.scoredThisShot || ball.z <= 125 || localShotGraceTimer <= 0))
-      )
-    );
-
-    if (hostEndedFlight) {
+    // 슛이 시작된 순간부터 림 통과, 그물 흔들림, 바닥 바운스까지 전체 과정(inShotSequence) 동안은
+    // 지연된 worldState 좌표로 덮어쓰지 않고, 누군가 실제로 공을 잡았을 때(owner !== null)만 소유권을 동기화!
+    const hostPickedUpBall = (!isStalePacketFromBeforeMyShot && data.ball.owner !== null);
+    if (hostPickedUpBall) {
+      ball.inShotSequence = false;
       localShotGraceTimer = 0;
-      if (data.ball.wasBlocked && !ball.wasBlocked) {
-        ball.wasBlocked = true;
-        ball.state = "loose";
-        ball.x = data.ball.x;
-        ball.y = data.ball.y;
-        ball.z = data.ball.z;
-        ball.vx = data.ball.vx || 0;
-        ball.vy = data.ball.vy || 0;
-        ball.vz = data.ball.vz || 0;
-      }
     }
 
-    const isSmoothLocalFlight = (ball.state === "flying" && !hostEndedFlight) || (localShotGraceTimer > 0);
+    const keepSmoothShotPhysics = !hostPickedUpBall && (ball.inShotSequence || ball.state === "flying" || localShotGraceTimer > 0);
 
-    if (!isSmoothLocalFlight) {
+    if (!keepSmoothShotPhysics) {
       if (!ballTarget.hasData) {
         ball.x = data.ball.x;
         ball.y = data.ball.y;
@@ -486,7 +489,9 @@ if (!socket) {
     if (data.shotFeedback && data.shotFeedback.timer > 0 && !isStalePacketFromBeforeMyShot) {
       shotFeedback = data.shotFeedback;
     }
-    netSway = data.netSway;
+    if (!keepSmoothShotPhysics) {
+      netSway = data.netSway;
+    }
   });
 }
 
@@ -610,7 +615,7 @@ const ball = {
   x: WORLD.w * 0.35, y: WORLD.h * 0.55, z: 20,
   vx: 0, vy: 0, vz: 0, owner: 1, lastShooter: 1,
   stealCooldown: 0, state: "dribble", scoredThisShot: false, targetHoop: null,
-  isPerfectShot: false, wasBlocked: false
+  isPerfectShot: false, wasBlocked: false, inShotSequence: false
 };
 
 let scores = { 1: 0, 2: 0 };
@@ -761,6 +766,7 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   ball.owner = null;
   ball.lastShooter = p.id;
   ball.wasBlocked = false;
+  ball.inShotSequence = true;
   if (isLocalShooter2P) {
     localShotGraceTimer = 1.45;
     localOwnerGraceTimer = 0.35;
@@ -1620,8 +1626,8 @@ function updateRemoteSmooth(dt) {
       if (ballTarget.y < 38) { ballTarget.y = 38; ballTarget.vy = Math.abs(ballTarget.vy) * 0.65; }
       else if (ballTarget.y > WORLD.h - 38) { ballTarget.y = WORLD.h - 38; ballTarget.vy = -Math.abs(ballTarget.vy) * 0.65; }
 
-      if (ball.state === "flying" || localShotGraceTimer > 0) {
-        // 공중 비행 중에는 1P와 완전히 동일한 물리 적분으로 끊김 없이 포물선 비행
+      if (ball.inShotSequence || ball.state === "flying" || localShotGraceTimer > 0) {
+        // 발사 → 비행 → 림 통과 → 그물 → 바닥 바운스까지 슛 과정 전체를 1P와 동일한 물리로 매끄럽게 처리
         const prevX = ball.x;
         const prevY = ball.y;
         const prevZ = ball.z;
@@ -1633,6 +1639,7 @@ function updateRemoteSmooth(dt) {
         ball.vz -= 680 * dt * 0.5;
 
         const targetH = ball.targetHoop || getTargetHoop(players[(ball.lastShooter || 1) - 1]);
+        const targetHIdx = HOOPS.indexOf(targetH);
         if (!ball.scoredThisShot && targetH && prevZ >= targetH.z && ball.z < targetH.z) {
           const tCross = (prevZ - targetH.z) / Math.max(0.001, prevZ - ball.z);
           const crossX = prevX + (ball.x - prevX) * tCross;
@@ -1641,10 +1648,19 @@ function updateRemoteSmooth(dt) {
           const rimAcceptRadius = ball.isPerfectShot ? 30 : 24;
           if (distAtCross < rimAcceptRadius) {
             ball.scoredThisShot = true;
+            if (targetHIdx >= 0) netSway[targetHIdx] = 1.0;
             ball.x = targetH.x;
             ball.y = targetH.y;
             ball.vx *= 0.12;
             ball.vy *= 0.12;
+          }
+        }
+
+        if (targetH && !ball.scoredThisShot && !ball.isPerfectShot) {
+          const boardX = targetH.x - targetH.dir * 22;
+          if (Math.abs(ball.x - boardX) < 7 && Math.abs(ball.y - targetH.y) < 54 && ball.z > 114 && ball.z < 178) {
+            ball.vx = -ball.vx * 0.55;
+            ball.x = boardX + targetH.dir * 8;
           }
         }
 
@@ -1658,10 +1674,17 @@ function updateRemoteSmooth(dt) {
             ball.vy *= 0.78;
           } else {
             ball.vz = 0;
-            ball.vx = 0;
-            ball.vy = 0;
+            ball.vx *= Math.pow(0.2, dt);
+            ball.vy *= Math.pow(0.2, dt);
           }
         }
+
+        if (ball.x < 24) { ball.x = 24; ball.vx = Math.abs(ball.vx) * 0.65; }
+        else if (ball.x > WORLD.w - 24) { ball.x = WORLD.w - 24; ball.vx = -Math.abs(ball.vx) * 0.65; }
+        if (ball.y < 38) { ball.y = 38; ball.vy = Math.abs(ball.vy) * 0.65; }
+        else if (ball.y > WORLD.h - 38) { ball.y = WORLD.h - 38; ball.vy = -Math.abs(ball.vy) * 0.65; }
+
+        for (let i = 0; i < 2; i++) netSway[i] = Math.max(0, netSway[i] - dt * 1.1);
 
         ballTarget.x = ball.x;
         ballTarget.y = ball.y;
@@ -1740,6 +1763,7 @@ function update(dt) {
       if (d2 < 64 && !me.shooting && !me.isFake) {
         ball.owner = 2;
         ball.state = "dribble";
+        ball.inShotSequence = false;
         ball.stealCooldown = 0.6;
         localOwnerGraceTimer = 0.28;
         if (socket) socket.emit("playerAction", { type: "claimPickup" });
@@ -1871,6 +1895,17 @@ function update(dt) {
             ball.wasBlocked = true;
             ball.isPerfectShot = false;
             shotFeedback = { text: blocker.id + "P BLOCKED! 🖐️🔥", color: "#f43f5e", timer: 1.4 };
+            if (socket) {
+              socket.emit("playerAction", {
+                type: "syncBallEvent",
+                shotId: activeShotId,
+                wasBlocked: true,
+                state: ball.state,
+                scoredThisShot: ball.scoredThisShot,
+                x: ball.x, y: ball.y, z: ball.z,
+                vx: ball.vx, vy: ball.vy, vz: ball.vz
+              });
+            }
           }
         }
       }
@@ -1917,6 +1952,16 @@ function update(dt) {
             ball.vx = nx * 130 + (Math.random() - 0.5) * 40;
             ball.vy = ny * 130 + (Math.random() - 0.5) * 40;
             ball.vz = Math.abs(ball.vz) * 0.45 + 60;
+            if (socket) {
+              socket.emit("playerAction", {
+                type: "syncBallEvent",
+                shotId: activeShotId,
+                state: ball.state,
+                scoredThisShot: ball.scoredThisShot,
+                x: ball.x, y: ball.y, z: ball.z,
+                vx: ball.vx, vy: ball.vy, vz: ball.vz
+              });
+            }
           }
         }
 
@@ -1926,6 +1971,16 @@ function update(dt) {
           if (Math.abs(ball.x - boardX) < 7 && Math.abs(ball.y - h.y) < 54 && ball.z > 114 && ball.z < 178) {
             ball.vx = -ball.vx * 0.55;
             ball.x = boardX + h.dir * 8;
+            if (socket) {
+              socket.emit("playerAction", {
+                type: "syncBallEvent",
+                shotId: activeShotId,
+                state: ball.state,
+                scoredThisShot: ball.scoredThisShot,
+                x: ball.x, y: ball.y, z: ball.z,
+                vx: ball.vx, vy: ball.vy, vz: ball.vz
+              });
+            }
           }
         }
       }
