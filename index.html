@@ -179,17 +179,19 @@
 <script>
 const SERVER_URL = "https://one23-1-b7oq.onrender.com";
 const socket = typeof io !== "undefined" ? io(SERVER_URL, {
-  transports: ["websocket", "polling"]
+  transports: ["websocket"],
+  reconnectionAttempts: 10,
+  reconnectionDelay: 1500
 }) : null;
 
 let myRole = 0;
+let roleLocked = false;
 let isReady = false;
 let gameStarted = false;
 
 let netSendTimer = 0;
 const NET_SEND_INTERVAL = 1 / 30;
 
-// 상대방 추측 항법(Dead Reckoning) + 보간용 상태 저장 객체
 const remoteTarget = {
   hasData: false,
   x: 0, y: 0, z: 0,
@@ -231,7 +233,10 @@ if (!socket) {
   });
 
   socket.on("assignRole", ({ role }) => {
+    if (roleLocked && myRole !== 0) return;
     myRole = role;
+    if (role === 1 || role === 2) roleLocked = true;
+
     if (role === 1) {
       myRoleBadge.textContent = "🔴 나는 1P (빨강)";
       myRoleBadge.style.borderColor = "#ef4444";
@@ -1221,7 +1226,6 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
   }
 }
 
-// 외삽(Dead Reckoning) + 보간(Interpolation) + 60fps 자체 애니메이션 재생
 function updateRemoteSmooth(dt) {
   const posLerp = 1 - Math.exp(-16 * dt);
   const angleLerp = 1 - Math.exp(-18 * dt);
@@ -1230,7 +1234,6 @@ function updateRemoteSmooth(dt) {
     const remoteP = players[myRole === 1 ? 1 : 0];
     remoteTarget.timeSincePacket += dt;
 
-    // 패킷 수신 후 최대 0.15초까지는 속도 벡터를 따라 목표 위치를 계속 전진(외삽)
     const extrapDt = remoteTarget.timeSincePacket < 0.15 ? dt : 0;
     remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
     remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
@@ -1249,7 +1252,6 @@ function updateRemoteSmooth(dt) {
     while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
     remoteP.angle += angleDiff * angleLerp;
 
-    // 상대방 다리·팔·공 드리블 애니메이션을 매 프레임(60fps) 자체 재생
     const speedNow = Math.hypot(remoteP.vx, remoteP.vy);
     const actualRunning = remoteP.isRunningRemote && !remoteP.isExhausted;
     const dribbleRate = 6.2 + (speedNow / remoteP.runSpeed) * 5.5;
@@ -1267,13 +1269,11 @@ function updateRemoteSmooth(dt) {
     }
   }
 
-  // 2P 화면에서 공 위치도 외삽 + 부드러운 보간 적용
   if (myRole !== 1 && ballTarget.hasData) {
     ballTarget.timeSincePacket += dt;
     const extrapDt = ballTarget.timeSincePacket < 0.15 ? dt : 0;
 
     if (ball.owner !== null) {
-      // 공을 누군가 들고 있으면 해당 플레이어의 손 위치로 바로 계산해 1프레임의 오차도 없앰
       const activeOwner = players[ball.owner - 1];
       const dirX = Math.cos(activeOwner.angle);
       const dirY = Math.sin(activeOwner.angle);
@@ -1314,7 +1314,6 @@ function updateRemoteSmooth(dt) {
   }
 }
 
-// 내 캐릭터(me)만 밀어내어 상대방 좌표가 내 화면에서 떨리는 현상 방지
 function resolveMyCollision(me, other) {
   const dx = other.x - me.x;
   const dy = other.y - me.y;
