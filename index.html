@@ -346,8 +346,7 @@ if (!socket) {
       ball.lastShooter = action.shooter;
       ball.state = "flying";
       if (action.shooter === myRole) {
-        // 내가 쏜 슛은 이미 로컬에서 동일한 궤적으로 날아가고 있으므로 과거 출발점으로 되돌리지 않음
-        localShotGraceTimer = 0;
+        // 1P가 발사를 확정했더라도 1-RTT 과거 worldState 패킷이 공 높이를 끌어내리지 않도록 localShotGraceTimer를 유지함
         localOwnerGraceTimer = 0;
         ballTarget.hasData = true;
         ballTarget.x = ball.x;
@@ -417,10 +416,20 @@ if (!socket) {
   socket.on("remoteWorldState", (data) => {
     if (myRole === 1) return;
 
-    // 2P가 방금 슛을 쏜 직후(localShotGraceTimer > 0)에 도착하는 과거 패킷(아직 드리블 중이라 z=15인 패킷)은 공 좌표를 덮어쓰지 않음!
-    const isStalePreShotPacket = (localShotGraceTimer > 0 && data.ball.owner !== null);
+    // 2P 로컬 슛 비행 중에는 1-RTT 지연된 worldState 패킷이 공 높이를 끌어내리지 않도록 차단
+    // 단, 블락(state === "loose")이나 득점 후 리바운드 소유 발생 시에는 즉시 동기화 해제
+    const shotInterruptedByHost = (
+      localShotGraceTimer > 0 &&
+      localShotGraceTimer < 0.72 &&
+      (data.ball.state === "loose" || (data.ball.owner !== null && data.ball.owner !== myRole))
+    );
+    if (shotInterruptedByHost) {
+      localShotGraceTimer = 0;
+    }
 
-    if (!isStalePreShotPacket) {
+    const ignoreBallPacket = (localShotGraceTimer > 0);
+
+    if (!ignoreBallPacket) {
       if (!ballTarget.hasData) {
         ball.x = data.ball.x;
         ball.y = data.ball.y;
@@ -722,8 +731,8 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   ball.owner = null;
   ball.lastShooter = p.id;
   if (isLocalShooter2P) {
-    localShotGraceTimer = 0.45;
-    localOwnerGraceTimer = 0.45;
+    localShotGraceTimer = 0.90;
+    localOwnerGraceTimer = 0.35;
   }
 
   const hoop = getTargetHoop(p);
