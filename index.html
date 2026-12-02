@@ -194,6 +194,8 @@ const NET_SEND_INTERVAL = 1 / 40;
 let localOwnerGraceTimer = 0;
 let localShotGraceTimer = 0;
 let localScorePreviewTimer = 0;
+let bodyPushCooldown = 0;
+let remotePushIgnoreTimer = 0;
 let localShotCounter = 0;
 let activeShotId = 0;
 
@@ -356,6 +358,20 @@ if (!socket) {
       if (action.text) {
         shotFeedback = { text: action.text, color: action.color || "#38bdf8", timer: 1.5 };
       }
+    } else if (action.type === "bodyPush") {
+      const me = players[myRole - 1];
+      if (me && me.z <= 8) {
+        me.vx += action.nx * action.force;
+        me.vy += action.ny * action.force;
+        me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + action.nx * action.shove));
+        me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + action.ny * action.shove));
+        me.pushStunTimer = Math.max(me.pushStunTimer || 0, action.stun || 0.22);
+        me.isBodyUp = true;
+        me.bodyUpTimer = 0.25;
+        bodyUpClash.x = me.x - action.nx * 32;
+        bodyUpClash.y = me.y - action.ny * 32;
+        bodyUpClash.timer = 0.25;
+      }
     } else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
       ball.state = "dribble";
@@ -439,8 +455,10 @@ if (!socket) {
       remoteTarget.hasData = true;
     }
 
-    remoteTarget.x = data.x;
-    remoteTarget.y = data.y;
+    if (remotePushIgnoreTimer <= 0) {
+      remoteTarget.x = data.x;
+      remoteTarget.y = data.y;
+    }
     remoteTarget.z = data.z;
     remoteTarget.vx = data.vx;
     remoteTarget.vy = data.vy;
@@ -1612,20 +1630,8 @@ function updateRemoteSmooth(dt) {
     remoteTarget.timeSincePacket += dt;
 
     const extrapDt = remoteTarget.timeSincePacket < 0.25 ? dt : 0;
-    let nextRx = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
-    let nextRy = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
-    const meP = players[myRole - 1];
-    if (meP && meP.z <= 4 && remoteTarget.z <= 4) {
-      const rdx = nextRx - meP.x;
-      const rdy = nextRy - meP.y;
-      const rdist = Math.hypot(rdx, rdy);
-      if (rdist < 69 && rdist > 0.001) {
-        nextRx = meP.x + (rdx / rdist) * 69;
-        nextRy = meP.y + (rdy / rdist) * 69;
-      }
-    }
-    remoteTarget.x = nextRx;
-    remoteTarget.y = nextRy;
+    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
+    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
 
     if (Math.hypot(remoteTarget.x - remoteP.x, remoteTarget.y - remoteP.y) > 250) {
       remoteP.x = remoteTarget.x;
@@ -1807,66 +1813,81 @@ function resolveMyCollision(me, other) {
   const dx = other.x - me.x;
   const dy = other.y - me.y;
   const dist = Math.hypot(dx, dy);
-  const minDist = 70;
+  const minDist = 72;
 
-  if (dist < minDist + 8 && dist > 0.001 && me.z <= 4 && other.z <= 4) {
+  if (dist < minDist + 10 && dist > 0.001 && me.z <= 6 && other.z <= 6) {
     me.isBodyUp = true;
     other.isBodyUp = true;
-    me.bodyUpTimer = 0.2;
-    other.bodyUpTimer = 0.2;
+    me.bodyUpTimer = 0.24;
+    other.bodyUpTimer = 0.24;
 
     bodyUpClash.x = (me.x + other.x) * 0.5;
     bodyUpClash.y = (me.y + other.y) * 0.5;
-    bodyUpClash.timer = 0.22;
+    bodyUpClash.timer = 0.25;
   } else {
     me.isBodyUp = false;
   }
 
-  if (dist < minDist && dist > 0.001 && me.z <= 4 && other.z <= 4) {
+  if (dist < minDist && dist > 0.001 && me.z <= 6 && other.z <= 6) {
     const overlap = (minDist - dist);
     const nx = dx / dist;
     const ny = dy / dist;
 
     const sMe = me.strength || 5;
     const sOther = other.strength || 5;
-    const strengthGap = sOther - sMe; // 양수면 상대가 더 셈, 음수면 내가 더 셈
+    const strengthAdv = sMe - sOther; // 양수면 내가 더 셈, 음수면 상대가 더 셈
 
-    // 상대가 나에게 돌진하는 속도 + 힘 차이 계산
-    const otherTowardMe = Math.max(0, -(other.vx * nx + other.vy * ny));
     const meTowardOther = Math.max(0, me.vx * nx + me.vy * ny);
+    const otherTowardMe = Math.max(0, -(other.vx * nx + other.vy * ny));
 
-    // 힘 능력치 차이에 따른 밀림 비율 (힘이 약할수록 훨씬 크게 밀려남)
-    const diff = Math.max(-1, Math.min(1, strengthGap / 7));
-    const myYieldRatio = Math.max(0.08, Math.min(1.0, 0.58 + diff * 0.42));
+    // 힘 능력치 차이에 따른 밀림 비율 (힘이 약하면 90% 이상 밀리고, 힘 우위면 상대를 강하게 밀어냄)
+    const advNorm = Math.max(-1, Math.min(1, strengthAdv / 6));
+    const myYield = Math.max(0.10, Math.min(0.95, 0.50 - advNorm * 0.40));
+    const oppYield = Math.max(0.15, Math.min(1.0, 0.50 + advNorm * 0.40));
 
-    // 상대 방향으로 파고드는 내 속도 차단
+    // 내가 상대 쪽으로 파고드는 속도 성분 감쇠
     if (meTowardOther > 0) {
-      me.vx -= nx * meTowardOther * (0.65 + myYieldRatio * 0.35);
-      me.vy -= ny * meTowardOther * (0.65 + myYieldRatio * 0.35);
+      me.vx -= nx * meTowardOther * (0.4 + myYield * 0.5);
+      me.vy -= ny * meTowardOther * (0.4 + myYield * 0.5);
     }
 
-    // 강한 넉백(밀려남) 속도 부여: 기본 접촉 반발 + 상대 돌진 운동량 + 힘 차이 보너스
-    const baseKnockback = 190 + Math.max(0, strengthGap) * 48;
-    const impactKnockback = otherTowardMe * (0.55 + Math.max(0, strengthGap) * 0.08);
-    const totalKnockback = (baseKnockback + impactKnockback) * myYieldRatio;
+    // 내 쪽으로 밀려나는 넉백
+    const myKnockback = (160 + Math.max(0, -strengthAdv) * 55 + otherTowardMe * 0.65) * myYield;
+    me.vx -= nx * myKnockback * 0.55;
+    me.vy -= ny * myKnockback * 0.55;
+    me.pushStunTimer = Math.max(me.pushStunTimer || 0, 0.14 * myYield);
 
-    me.vx -= nx * totalKnockback * 0.42;
-    me.vy -= ny * totalKnockback * 0.42;
-    me.pushStunTimer = Math.max(me.pushStunTimer || 0, 0.11 * myYieldRatio);
+    const myPushDist = overlap * (0.55 + myYield * 0.85);
+    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * myPushDist));
+    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * myPushDist));
 
-    // 겹친 거리 이상으로 확실히 밀려나도록 위치 즉시 보정
-    const pushDist = overlap * (0.65 + myYieldRatio * 0.75);
-    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * pushDist));
-    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * pushDist));
+    // 내가 상대를 밀어내는 힘 (돌진 속도 + 힘 능력치 반영) -> 상대 실제 좌표까지 네트워크로 즉시 밀어냄!
+    if (bodyPushCooldown <= 0 && (meTowardOther > 45 || strengthAdv >= 0 || overlap > 4)) {
+      bodyPushCooldown = 0.11;
+      remotePushIgnoreTimer = 0.14;
 
-    // 내가 상대를 밀어낼 때 내 화면에서도 상대가 즉각 밀려나는 모습 프리뷰
-    const oppYieldRatio = 1.08 - myYieldRatio;
-    if (oppYieldRatio > 0.15) {
-      const oppPush = overlap * oppYieldRatio * 0.75;
-      other.x = Math.max(75, Math.min(WORLD.w - 75, other.x + nx * oppPush));
-      other.y = Math.max(40, Math.min(WORLD.h - 40, other.y + ny * oppPush));
+      const shoveForce = (260 + Math.max(0, strengthAdv) * 65 + meTowardOther * 0.85) * oppYield;
+      const shovePx = (14 + Math.max(0, strengthAdv) * 4.5 + (meTowardOther / 400) * 16) * oppYield;
+      const stunTime = Math.min(0.28, 0.14 + oppYield * 0.12);
+
+      // 내 화면에서 상대 즉시 밀어내기
+      other.x = Math.max(75, Math.min(WORLD.w - 75, other.x + nx * shovePx));
+      other.y = Math.max(40, Math.min(WORLD.h - 40, other.y + ny * shovePx));
+      other.vx += nx * shoveForce * 0.65;
+      other.vy += ny * shoveForce * 0.65;
       remoteTarget.x = other.x;
       remoteTarget.y = other.y;
+
+      if (socket) {
+        socket.emit("playerAction", {
+          type: "bodyPush",
+          nx: Math.round(nx * 1000) / 1000,
+          ny: Math.round(ny * 1000) / 1000,
+          force: Math.round(shoveForce),
+          shove: Math.round(shovePx * 10) / 10,
+          stun: Math.round(stunTime * 100) / 100
+        });
+      }
     }
   }
 }
@@ -1875,6 +1896,8 @@ function update(dt) {
   if (localOwnerGraceTimer > 0) localOwnerGraceTimer = Math.max(0, localOwnerGraceTimer - dt);
   if (localShotGraceTimer > 0) localShotGraceTimer = Math.max(0, localShotGraceTimer - dt);
   if (localScorePreviewTimer > 0) localScorePreviewTimer = Math.max(0, localScorePreviewTimer - dt);
+  if (bodyPushCooldown > 0) bodyPushCooldown = Math.max(0, bodyPushCooldown - dt);
+  if (remotePushIgnoreTimer > 0) remotePushIgnoreTimer = Math.max(0, remotePushIgnoreTimer - dt);
   if (bodyUpClash.timer > 0) bodyUpClash.timer = Math.max(0, bodyUpClash.timer - dt);
   for (let i = 0; i < players.length; i++) { if (players[i].bodyUpTimer > 0) players[i].bodyUpTimer = Math.max(0, players[i].bodyUpTimer - dt); else players[i].isBodyUp = false; }
   if (ball.stealCooldown > 0) ball.stealCooldown = Math.max(0, ball.stealCooldown - dt);
