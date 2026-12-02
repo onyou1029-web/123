@@ -193,7 +193,10 @@ let netSendTimer = 0;
 const NET_SEND_INTERVAL = 1 / 40;
 let localOwnerGraceTimer = 0;
 let localShotGraceTimer = 0;
+let shotSequenceTimer = 0;
 let localScorePreviewTimer = 0;
+let lastSentBallOwner = 1;
+let lastSentBallState = "dribble";
 let bodyPushCooldown = 0;
 let remotePushIgnoreTimer = 0;
 let localShotCounter = 0;
@@ -405,6 +408,7 @@ if (!socket) {
       ball.lastShooter = action.shooter;
       ball.state = "flying";
       ball.inShotSequence = true;
+      shotSequenceTimer = 1.8;
       ball.scoredThisShot = false;
       ball.wasBlocked = false;
       ball.isPerfectShot = !!action.isPerfectShot;
@@ -479,14 +483,20 @@ if (!socket) {
     if (myRole === 1) return;
 
     const packetShotId = data.ball.shotId || 0;
-    const isStalePacketFromBeforeMyShot = ((localShotGraceTimer > 0 || ball.inShotSequence) && packetShotId < activeShotId);
+    const isStalePacketFromBeforeMyShot = (localShotGraceTimer > 0 && packetShotId < activeShotId);
 
-    // 슛이 시작된 순간부터 림 통과, 그물 흔들림, 바닥 바운스까지 전체 과정(inShotSequence) 동안은
-    // 지연된 worldState 좌표로 덮어쓰지 않고, 누군가 실제로 공을 잡았을 때(owner !== null)만 소유권을 동기화!
+    // 누군가 실제로 공을 잡았으면(owner !== null) 즉시 슛 시퀀스를 종료하고 소유권 동기화
     const hostPickedUpBall = (!isStalePacketFromBeforeMyShot && data.ball.owner !== null);
     if (hostPickedUpBall) {
       ball.inShotSequence = false;
+      shotSequenceTimer = 0;
       localShotGraceTimer = 0;
+    }
+
+    // 1P에서 이미 슛 비행이 끝나 바닥 바운스(loose) 상태가 되었고 로컬 슛 유예시간도 끝났다면 시퀀스 종료
+    if (!isStalePacketFromBeforeMyShot && data.ball.state === "loose" && localShotGraceTimer <= 0 && ball.z <= 22) {
+      ball.inShotSequence = false;
+      shotSequenceTimer = 0;
     }
 
     const keepSmoothShotPhysics = !hostPickedUpBall && (ball.inShotSequence || ball.state === "flying" || localShotGraceTimer > 0);
@@ -810,6 +820,9 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     } else {
       p.shooting = false;
       p.shotReleased = false;
+      if (fromRemote && myRole === 1 && socket && ball.owner !== null) {
+        socket.emit("playerAction", { type: "syncPickup", newOwner: ball.owner });
+      }
       return;
     }
   }
@@ -823,6 +836,7 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   ball.lastShooter = p.id;
   ball.wasBlocked = false;
   ball.inShotSequence = true;
+  shotSequenceTimer = 1.8;
   if (isLocalShooter2P) {
     localShotGraceTimer = 1.45;
     localOwnerGraceTimer = 0.35;
@@ -844,6 +858,9 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     ball.z = hoop.z;
     ball.vx = 0; ball.vy = 0; ball.vz = -100;
     ball.state = "loose";
+    ball.inShotSequence = false;
+    shotSequenceTimer = 0;
+    localShotGraceTimer = 0;
     
     const dunkText = p.id + "P 🔥 POWER DUNK!! +2 PTS";
     const dunkHoopIdx = HOOPS.indexOf(hoop);
@@ -858,6 +875,14 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
           hoopIdx: dunkHoopIdx,
           text: dunkText,
           color: "#f43f5e"
+        });
+        socket.emit("playerAction", {
+          type: "syncBallEvent",
+          shotId: activeShotId,
+          state: "loose",
+          scoredThisShot: true,
+          x: ball.x, y: ball.y, z: ball.z,
+          vx: 0, vy: 0, vz: -100
         });
       }
     } else {
@@ -1659,9 +1684,11 @@ function updateRemoteSmooth(dt) {
 
   if (myRole !== 1) {
     ballTarget.timeSincePacket += dt;
-    const extrapDt = ballTarget.timeSincePacket < 0.6 ? dt : 0;
+    const extrapDt = ballTarget.timeSincePacket < 1.2 ? dt : 0;
 
     if (ball.owner !== null) {
+      ball.inShotSequence = false;
+      shotSequenceTimer = 0;
       const activeOwner = players[ball.owner - 1];
       const dirX = Math.cos(activeOwner.angle);
       const dirY = Math.sin(activeOwner.angle);
@@ -1764,6 +1791,8 @@ function updateRemoteSmooth(dt) {
         if (ball.z <= 12) {
           ball.z = 12;
           ball.state = "loose";
+          ball.inShotSequence = false;
+          shotSequenceTimer = 0;
           localShotGraceTimer = 0;
           if (Math.abs(ball.vz) > 45) {
             ball.vz = -ball.vz * 0.62;
@@ -1862,6 +1891,13 @@ function resolveMyCollision(me, other, dt) {
 function update(dt) {
   if (localOwnerGraceTimer > 0) localOwnerGraceTimer = Math.max(0, localOwnerGraceTimer - dt);
   if (localShotGraceTimer > 0) localShotGraceTimer = Math.max(0, localShotGraceTimer - dt);
+  if (shotSequenceTimer > 0) {
+    shotSequenceTimer = Math.max(0, shotSequenceTimer - dt);
+    if (shotSequenceTimer === 0) {
+      ball.inShotSequence = false;
+      localShotGraceTimer = 0;
+    }
+  }
   if (localScorePreviewTimer > 0) localScorePreviewTimer = Math.max(0, localScorePreviewTimer - dt);
   if (bodyPushCooldown > 0) bodyPushCooldown = Math.max(0, bodyPushCooldown - dt);
   if (remotePushIgnoreTimer > 0) remotePushIgnoreTimer = Math.max(0, remotePushIgnoreTimer - dt);
@@ -2157,8 +2193,11 @@ function update(dt) {
     for (let i = 0; i < 2; i++) netSway[i] = Math.max(0, netSway[i] - dt * 1.1);
     if (shotFeedback.timer > 0) shotFeedback.timer = Math.max(0, shotFeedback.timer - dt);
 
-    if (socket && shouldSendNet) {
-      socket.volatile.emit("worldState", {
+    const ballTransitioned = (ball.owner !== lastSentBallOwner || ball.state !== lastSentBallState);
+    if (socket && (shouldSendNet || ballTransitioned)) {
+      lastSentBallOwner = ball.owner;
+      lastSentBallState = ball.state;
+      const worldPayload = {
         ball: {
           x: Math.round(ball.x * 10) / 10,
           y: Math.round(ball.y * 10) / 10,
@@ -2174,7 +2213,12 @@ function update(dt) {
         scores: scores,
         shotFeedback: shotFeedback,
         netSway: netSway
-      });
+      };
+      if (ballTransitioned) {
+        socket.emit("worldState", worldPayload);
+      } else {
+        socket.volatile.emit("worldState", worldPayload);
+      }
     }
   }
 }
