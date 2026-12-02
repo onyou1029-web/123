@@ -447,10 +447,18 @@ function sendReady() {
 
 function applyPlayerConfig(pIndex, cfg) {
   if (!cfg) return;
-  players[pIndex].strength = cfg.strength;
-  players[pIndex].walkSpeed = 150 + cfg.speed * 20;
-  players[pIndex].runSpeed = 300 + cfg.speed * 25;
-  players[pIndex].jumpPower = 190 + cfg.jump * 12;
+  const isSecret = (cfg.strength === 1 && cfg.speed === 1 && cfg.jump === 1);
+  if (isSecret) {
+    players[pIndex].strength = 15;
+    players[pIndex].walkSpeed = (150 + 10 * 20) * 1.5;
+    players[pIndex].runSpeed = (300 + 10 * 25) * 1.5;
+    players[pIndex].jumpPower = (190 + 10 * 12) * 1.5;
+  } else {
+    players[pIndex].strength = cfg.strength;
+    players[pIndex].walkSpeed = 150 + cfg.speed * 20;
+    players[pIndex].runSpeed = 300 + cfg.speed * 25;
+    players[pIndex].jumpPower = 190 + cfg.jump * 12;
+  }
   players[pIndex].armLength = cfg.arm;
   players[pIndex].legLength = cfg.leg;
   players[pIndex].torsoLength = cfg.torso;
@@ -506,7 +514,8 @@ const players = [
 const ball = {
   x: WORLD.w * 0.35, y: WORLD.h * 0.55, z: 20,
   vx: 0, vy: 0, vz: 0, owner: 1, lastShooter: 1,
-  stealCooldown: 0, state: "dribble", scoredThisShot: false, targetHoop: null
+  stealCooldown: 0, state: "dribble", scoredThisShot: false, targetHoop: null,
+  isPerfectShot: false
 };
 
 let scores = { 1: 0, 2: 0 };
@@ -626,6 +635,7 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   const hoop = getTargetHoop(p);
   ball.targetHoop = hoop;
   ball.scoredThisShot = false;
+  ball.isPerfectShot = false;
 
   const distToHoop = Math.hypot(p.x - hoop.x, p.y - hoop.y);
   const isThreePointer = distToHoop > 315;
@@ -659,22 +669,23 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   const err = p.shotCharge - ideal;
   const absErr = Math.abs(err);
   const distRatio = Math.min(1, distToHoop / 700);
-  let baseTolerance = (0.22 - distRatio * 0.18) * (isThreePointer ? 0.62 : 1);
+  let baseTolerance = (0.24 - distRatio * 0.16) * (isThreePointer ? 0.72 : 1);
 
   let aimX = hoop.x;
   let aimY = hoop.y;
   const tag = p.id + "P ";
 
   if (absErr <= baseTolerance) {
+    ball.isPerfectShot = true;
     shotFeedback = { text: tag + (isThreePointer ? "3-PT PERFECT! 🔥" : "PERFECT RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
   } else if (absErr <= baseTolerance * 1.8) {
-    aimX += (Math.random() - 0.5) * (20 + distRatio * 60);
-    aimY += (Math.random() - 0.5) * (20 + distRatio * 60);
+    aimX += (Math.random() - 0.5) * (16 + distRatio * 42);
+    aimY += (Math.random() - 0.5) * (16 + distRatio * 42);
     shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY" : "SLIGHTLY LATE"), color: "#facc15", timer: 1.2 };
   } else {
-    const missDist = (err < 0 ? -(40 + distRatio * 120) : (40 + distRatio * 120)) * hoop.dir;
+    const missDist = (err < 0 ? -(42 + distRatio * 110) : (42 + distRatio * 110)) * hoop.dir;
     aimX += missDist;
-    aimY += (Math.random() - 0.5) * (50 + distRatio * 120);
+    aimY += (Math.random() - 0.5) * (50 + distRatio * 110);
     shotFeedback = { text: tag + (err < 0 ? "TOO EARLY!" : "TOO LATE!"), color: "#f87171", timer: 1.2 };
   }
 
@@ -682,9 +693,11 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   const flightTime = Math.max(0.58, Math.min(1.28, 0.52 + dist / 720));
   const gravity = 680;
 
+  // 림 정중앙을 통과할 때 정확히 hoop.z 높이에 도달하도록 궤적 보정 (오일러 오차 및 백보드 충돌 방지)
+  const targetZAtCenter = hoop.z - 2;
   ball.vx = (aimX - ball.x) / flightTime;
   ball.vy = (aimY - ball.y) / flightTime;
-  ball.vz = (hoop.z - ball.z + 0.5 * gravity * flightTime * flightTime) / flightTime;
+  ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * flightTime * flightTime) / flightTime;
   ball.currentShotPoints = pointsVal;
 
   if (socket) {
@@ -1187,8 +1200,8 @@ function drawShotUI() {
       const isThreePointer = distToHoop > 315;
       const distRatio = Math.min(1, distToHoop / 700);
       
-      let baseTolerance = 0.22 - distRatio * 0.18;
-      if (isThreePointer) baseTolerance *= 0.62;
+      let baseTolerance = 0.24 - distRatio * 0.16;
+      if (isThreePointer) baseTolerance *= 0.72;
       const tolerance = baseTolerance;
 
       const greenCenter = 0.85 / 1.15;
@@ -1385,8 +1398,9 @@ function updateRemoteSmooth(dt) {
     } else if (ballTarget.hasData) {
       ballTarget.x += ballTarget.vx * extrapDt;
       ballTarget.y += ballTarget.vy * extrapDt;
+      ballTarget.vz -= 680 * extrapDt * 0.5;
       ballTarget.z += ballTarget.vz * extrapDt;
-      ballTarget.vz -= 680 * extrapDt;
+      ballTarget.vz -= 680 * extrapDt * 0.5;
 
       if (ballTarget.z <= 12) {
         ballTarget.z = 12;
@@ -1543,11 +1557,16 @@ function update(dt) {
         ball.z = (11 + dribbleBounce * (activeRunning ? 26 : 20)) * (0.65 + 0.35 * crossAmount);
       }
     } else {
+      const prevX = ball.x;
+      const prevY = ball.y;
       const prevZ = ball.z;
+
+      // Velocity Verlet 적분으로 포물선 궤적 오차 제거 (목표 지점 정확도 100%)
       ball.x += ball.vx * dt;
       ball.y += ball.vy * dt;
+      ball.vz -= 680 * dt * 0.5;
       ball.z += ball.vz * dt;
-      ball.vz -= 680 * dt;
+      ball.vz -= 680 * dt * 0.5;
 
       if (ball.state === "flying" && !ball.scoredThisShot) {
         const blocker = players[ball.lastShooter === 1 ? 1 : 0];
@@ -1563,6 +1582,7 @@ function update(dt) {
             ball.vy = Math.sin(pushAngle) * 210 + (Math.random() - 0.5) * 60;
             ball.vz = 140;
             ball.state = "loose";
+            ball.isPerfectShot = false;
             shotFeedback = { text: blocker.id + "P BLOCKED! 🖐️🔥", color: "#f43f5e", timer: 1.4 };
           }
         }
@@ -1570,41 +1590,63 @@ function update(dt) {
 
       for (let i = 0; i < HOOPS.length; i++) {
         const h = HOOPS[i];
-        const distToHoop = Math.hypot(ball.x - h.x, ball.y - h.y);
+        const targetH = getTargetHoop(players[ball.lastShooter - 1]);
 
-        if (!ball.scoredThisShot && prevZ >= h.z && ball.z < h.z && distToHoop < 13.5) {
+        // 프레임 사이(prev -> curr)에 림 높이(h.z)를 위에서 아래로 통과했는지 선형 보간으로 정밀 판정
+        let crossedRimPlane = false;
+        let crossX = ball.x;
+        let crossY = ball.y;
+        if (!ball.scoredThisShot && prevZ >= h.z && ball.z < h.z) {
+          crossedRimPlane = true;
+          const tCross = (prevZ - h.z) / Math.max(0.001, prevZ - ball.z);
+          crossX = prevX + (ball.x - prevX) * tCross;
+          crossY = prevY + (ball.y - prevY) * tCross;
+        }
+
+        const distAtCross = Math.hypot(crossX - h.x, crossY - h.y);
+        const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 20 : 16.5;
+
+        if (crossedRimPlane && distAtCross < rimAcceptRadius) {
           ball.scoredThisShot = true;
-          const targetH = getTargetHoop(players[ball.lastShooter - 1]);
           if (h === targetH) {
             const pts = ball.currentShotPoints || 2;
             scores[ball.lastShooter] += pts;
             scoreVal1.textContent = scores[1];
             scoreVal2.textContent = scores[2];
             netSway[i] = 1.0;
-            ball.vx *= 0.22; ball.vy *= 0.22;
+            ball.x = h.x;
+            ball.y = h.y;
+            ball.vx *= 0.15; ball.vy *= 0.15;
             shotFeedback = { text: ball.lastShooter + `P SWISH! +${pts} PTS 🏀`, color: "#38bdf8", timer: 1.5 };
           } else {
             ball.vx *= -0.8; ball.vy *= -0.8; ball.vz = 150;
             shotFeedback = { text: "WRONG HOOP! ❌", color: "#f87171", timer: 1.2 };
           }
-        } else if (!ball.scoredThisShot && Math.abs(ball.z - h.z) < 10 && distToHoop >= 13.5 && distToHoop < 22) {
-          const nx = (ball.x - h.x) / distToHoop;
-          const ny = (ball.y - h.y) / distToHoop;
-          ball.vx = nx * 130 + (Math.random() - 0.5) * 40;
-          ball.vy = ny * 130 + (Math.random() - 0.5) * 40;
-          ball.vz = Math.abs(ball.vz) * 0.45 + 60;
+        } else if (!ball.scoredThisShot && !(ball.isPerfectShot && h === targetH)) {
+          const distToHoop = Math.hypot(ball.x - h.x, ball.y - h.y);
+          if (Math.abs(ball.z - h.z) < 9 && distToHoop >= rimAcceptRadius && distToHoop < 22) {
+            const nx = (ball.x - h.x) / distToHoop;
+            const ny = (ball.y - h.y) / distToHoop;
+            ball.vx = nx * 130 + (Math.random() - 0.5) * 40;
+            ball.vy = ny * 130 + (Math.random() - 0.5) * 40;
+            ball.vz = Math.abs(ball.vz) * 0.45 + 60;
+          }
         }
 
-        const boardX = h.x - h.dir * 18;
-        if (Math.abs(ball.x - boardX) < 9 && Math.abs(ball.y - h.y) < 54 && ball.z > 114 && ball.z < 178) {
-          ball.vx = -ball.vx * 0.55;
-          ball.x = boardX + h.dir * 10;
+        // 퍼펙트 슛이 아닐 때만 백보드 충돌 처리 (퍼펙트 슛이 림 뒤 백보드에 먼저 맞는 현상 방지)
+        const boardX = h.x - h.dir * 22;
+        if (!ball.scoredThisShot && !(ball.isPerfectShot && h === targetH)) {
+          if (Math.abs(ball.x - boardX) < 7 && Math.abs(ball.y - h.y) < 54 && ball.z > 114 && ball.z < 178) {
+            ball.vx = -ball.vx * 0.55;
+            ball.x = boardX + h.dir * 8;
+          }
         }
       }
 
       if (ball.z <= 12) {
         ball.z = 12;
         ball.state = "loose";
+        ball.isPerfectShot = false;
         if (Math.abs(ball.vz) > 45) {
           ball.vz = -ball.vz * 0.62; ball.vx *= 0.78; ball.vy *= 0.78;
         } else {
