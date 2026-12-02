@@ -1,4 +1,4 @@
-DOCTYPE html>
+<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -361,14 +361,18 @@ if (!socket) {
     } else if (action.type === "bodyPush") {
       const me = players[myRole - 1];
       if (me && me.z <= 8) {
-        const curDot = (me.pushVx || 0) * action.nx + (me.pushVy || 0) * action.ny;
-        const targetPush = Math.max(curDot, action.force);
-        me.pushVx = action.nx * targetPush;
-        me.pushVy = action.ny * targetPush;
-        me.pushedTimer = 0.17;
-        me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + action.nx * action.shove));
-        me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + action.ny * action.shove));
-        netSendTimer = NET_SEND_INTERVAL;
+        const targetVx = action.nx * action.force;
+        const targetVy = action.ny * action.force;
+        // 순간 좌표 점프(텔레포트) 없이 밀리는 속도를 부드럽게 누적/보간하여 끊김 제거
+        me.pushVx = (me.pushVx || 0) * 0.45 + targetVx * 0.65;
+        me.pushVy = (me.pushVy || 0) * 0.45 + targetVy * 0.65;
+        const maxPushSpd = Math.max(action.force * 1.15, 360);
+        const curSpd = Math.hypot(me.pushVx, me.pushVy);
+        if (curSpd > maxPushSpd) {
+          me.pushVx = (me.pushVx / curSpd) * maxPushSpd;
+          me.pushVy = (me.pushVy / curSpd) * maxPushSpd;
+        }
+        me.pushedTimer = 0.16;
       }
     } else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
@@ -1623,9 +1627,14 @@ function updateRemoteSmooth(dt) {
     const remoteP = players[myRole === 1 ? 1 : 0];
     remoteTarget.timeSincePacket += dt;
 
+    // 내가 상대를 밀고 있는 동안 예측 밀림 속도(remotePushVx/Vy)를 매 프레임 부드럽게 적분
+    const rPushDecay = Math.exp(-7.8 * dt);
+    remoteP.remotePushVx = (remoteP.remotePushVx || 0) * rPushDecay;
+    remoteP.remotePushVy = (remoteP.remotePushVy || 0) * rPushDecay;
+
     const extrapDt = remoteTarget.timeSincePacket < 0.25 ? dt : 0;
-    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
-    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
+    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt + remoteP.remotePushVx * dt));
+    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt + remoteP.remotePushVy * dt));
 
     const myP = players[myRole - 1];
     if (myP && myP.z <= 6 && remoteTarget.z <= 6) {
@@ -1633,8 +1642,9 @@ function updateRemoteSmooth(dt) {
       const rdy = remoteTarget.y - myP.y;
       const rdist = Math.hypot(rdx, rdy);
       if (rdist < 72 && rdist > 0.001) {
-        remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, myP.x + (rdx / rdist) * 72));
-        remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, myP.y + (rdy / rdist) * 72));
+        const pushOut = (72 - rdist) * (1 - Math.exp(-24 * dt));
+        remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + (rdx / rdist) * pushOut));
+        remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + (rdy / rdist) * pushOut));
       }
     }
 
@@ -1814,7 +1824,7 @@ function updateRemoteSmooth(dt) {
   }
 }
 
-function resolveMyCollision(me, other) {
+function resolveMyCollision(me, other, dt) {
   const dx = other.x - me.x;
   const dy = other.y - me.y;
   const dist = Math.hypot(dx, dy);
@@ -1832,52 +1842,51 @@ function resolveMyCollision(me, other) {
     const meTowardOther = Math.max(0, me.vx * nx + me.vy * ny);
     const otherTowardMe = Math.max(0, -(other.vx * nx + other.vy * ny));
 
-    // 힘 능력치 차이에 따른 밀림 비율 (힘이 약하면 크게 밀리고, 힘 우위면 상대를 강하게 밀어냄)
+    // 힘 능력치 차이에 따른 밀림 비율
     const advNorm = Math.max(-1, Math.min(1, strengthAdv / 5));
     const myYield = Math.max(0.08, Math.min(0.95, 0.50 - advNorm * 0.42));
     const oppYield = Math.max(0.15, Math.min(1.25, 0.55 + advNorm * 0.55));
 
-    // 내가 상대 쪽으로 파고드는 속도 성분 감쇠 (힘이 강할수록 덜 막히고 밀고 들어감)
+    // 내가 상대 쪽으로 파고드는 속도 성분 부드럽게 감쇠
     if (meTowardOther > 0) {
-      const resist = Math.max(0.18, 0.35 + myYield * 0.55);
+      const resist = Math.min(1, Math.max(0.18, 0.35 + myYield * 0.55) * (1 - Math.exp(-26 * dt)));
       me.vx -= nx * meTowardOther * resist;
       me.vy -= ny * meTowardOther * resist;
     }
 
-    // 내 쪽으로 밀려나는 넉백 (시선/자세 변화 없이 위치만 밀림)
+    // 내 쪽으로 밀려나는 넉백 (좌표 점프 대신 부드러운 속도 기반 넉백)
     const myKnockback = (165 + Math.max(0, -strengthAdv) * 55 + otherTowardMe * 0.65) * myYield;
-    const curMyDot = (me.pushVx || 0) * (-nx) + (me.pushVy || 0) * (-ny);
-    const nextMyKnock = Math.max(curMyDot, myKnockback * 0.75);
-    me.pushVx = -nx * nextMyKnock;
-    me.pushVy = -ny * nextMyKnock;
+    const targetMyVx = -nx * myKnockback * 0.78;
+    const targetMyVy = -ny * myKnockback * 0.78;
+    const knockBlend = 1 - Math.exp(-20 * dt);
+    me.pushVx = (me.pushVx || 0) + (targetMyVx - (me.pushVx || 0)) * knockBlend;
+    me.pushVy = (me.pushVy || 0) + (targetMyVy - (me.pushVy || 0)) * knockBlend;
     if (myYield > 0.45) me.pushedTimer = 0.16;
 
-    const myPushDist = overlap * (0.45 + myYield * 0.75);
-    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * myPushDist));
-    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * myPushDist));
+    // 겹침 보정도 1프레임 순간이동이 아닌 매 프레임 부드러운 탄성 분리로 처리
+    const softSep = overlap * (0.45 + myYield * 0.75) * (1 - Math.exp(-24 * dt));
+    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * softSep));
+    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * softSep));
 
-    // 내가 상대를 밀어내는 힘 (돌진 속도 + 힘 능력치 반영) -> 상대 실제 좌표까지 네트워크로 확실히 밀어냄!
-    if (bodyPushCooldown <= 0 && (meTowardOther > 15 || strengthAdv >= 0 || overlap > 1.5)) {
-      bodyPushCooldown = 0.065;
-      remotePushIgnoreTimer = 0.26;
+    // 내가 상대를 밀어내는 힘 (점프 없이 연속 속도로 매끄럽게 밀어냄)
+    if (meTowardOther > 12 || strengthAdv >= 0 || overlap > 1.0) {
+      remotePushIgnoreTimer = 0.22;
 
-      const shoveForce = (285 + Math.max(0, strengthAdv) * 72 + meTowardOther * 0.90) * oppYield;
-      const shovePx = Math.max(overlap * 0.75, (14 + Math.max(0, strengthAdv) * 4.5 + (meTowardOther / 350) * 16) * oppYield);
+      const shoveForce = (295 + Math.max(0, strengthAdv) * 72 + meTowardOther * 0.92) * oppYield;
+      const pushBlend = 1 - Math.exp(-22 * dt);
+      other.remotePushVx = (other.remotePushVx || 0) + (nx * shoveForce - (other.remotePushVx || 0)) * pushBlend;
+      other.remotePushVy = (other.remotePushVy || 0) + (ny * shoveForce - (other.remotePushVy || 0)) * pushBlend;
 
-      // 내 화면에서 상대 즉시 밀어내기 (원래 위치로 되돌아오지 않도록 remoteTarget도 고정)
-      other.x = Math.max(75, Math.min(WORLD.w - 75, other.x + nx * shovePx));
-      other.y = Math.max(40, Math.min(WORLD.h - 40, other.y + ny * shovePx));
-      remoteTarget.x = other.x;
-      remoteTarget.y = other.y;
-
-      if (socket) {
-        socket.emit("playerAction", {
-          type: "bodyPush",
-          nx: Math.round(nx * 1000) / 1000,
-          ny: Math.round(ny * 1000) / 1000,
-          force: Math.round(shoveForce),
-          shove: Math.round(shovePx * 10) / 10
-        });
+      if (bodyPushCooldown <= 0) {
+        bodyPushCooldown = 0.025;
+        if (socket) {
+          socket.volatile.emit("playerAction", {
+            type: "bodyPush",
+            nx: Math.round(nx * 1000) / 1000,
+            ny: Math.round(ny * 1000) / 1000,
+            force: Math.round(shoveForce)
+          });
+        }
       }
     }
   }
@@ -1942,7 +1951,7 @@ function update(dt) {
       if (keys.d) dx += 1;
     }
     updateSinglePlayer(me, dx, dy, keys.shift, dt);
-    resolveMyCollision(me, other);
+    resolveMyCollision(me, other, dt);
 
     if (socket && shouldSendNet) {
       socket.volatile.emit("playerState", {
