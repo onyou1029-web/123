@@ -361,18 +361,9 @@ if (!socket) {
     } else if (action.type === "bodyPush") {
       const me = players[myRole - 1];
       if (me && me.z <= 8) {
-        const targetVx = action.nx * action.force;
-        const targetVy = action.ny * action.force;
-        // 순간 좌표 점프(텔레포트) 없이 밀리는 속도를 부드럽게 누적/보간하여 끊김 제거
-        me.pushVx = (me.pushVx || 0) * 0.45 + targetVx * 0.65;
-        me.pushVy = (me.pushVy || 0) * 0.45 + targetVy * 0.65;
-        const maxPushSpd = Math.max(action.force * 1.15, 360);
-        const curSpd = Math.hypot(me.pushVx, me.pushVy);
-        if (curSpd > maxPushSpd) {
-          me.pushVx = (me.pushVx / curSpd) * maxPushSpd;
-          me.pushVy = (me.pushVy / curSpd) * maxPushSpd;
-        }
-        me.pushedTimer = 0.16;
+        me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + (action.dx || 0)));
+        me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + (action.dy || 0)));
+        me.pushedTimer = 0.08;
       }
     } else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
@@ -707,6 +698,13 @@ function getTargetHoop(p) {
   return p.id === 1 ? HOOPS[1] : HOOPS[0];
 }
 
+function getShotGreenTolerance(distToHoop, isThreePointer) {
+  const distRatio = Math.min(1, distToHoop / 700);
+  let tol = 0.14 - distRatio * 0.085;
+  if (isThreePointer) tol *= 0.75;
+  return Math.max(0.032, tol);
+}
+
 function startJumpOrBlock(p, fromRemote = false) {
   if (p.z > 1 || p.shooting || p.blocking || p.isFake) return;
   if (ball.owner === p.id) {
@@ -898,7 +896,8 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   const err = p.shotCharge - ideal;
   const absErr = Math.abs(err);
   const distRatio = Math.min(1, distToHoop / 700);
-  let baseTolerance = (0.30 - distRatio * 0.14) * (isThreePointer ? 0.82 : 1);
+  const tolerance = getShotGreenTolerance(distToHoop, isThreePointer);
+  const isGreenRelease = absErr <= tolerance;
 
   let aimX = hoop.x;
   let aimY = hoop.y;
@@ -909,24 +908,27 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     aimY = remoteData.aimY;
     ball.isPerfectShot = !!remoteData.isPerfectShot;
     if (ball.isPerfectShot) {
-      shotFeedback = { text: tag + (isThreePointer ? "3-PT PERFECT! 🔥" : "PERFECT RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
-    } else if (absErr <= baseTolerance * 1.8) {
-      shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY" : "SLIGHTLY LATE"), color: "#facc15", timer: 1.2 };
+      shotFeedback = { text: tag + (isThreePointer ? "3-PT GREEN! 🔥" : "GREEN RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
+    } else if (absErr <= tolerance * 2.0) {
+      shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY ❌" : "SLIGHTLY LATE ❌"), color: "#facc15", timer: 1.2 };
     } else {
-      shotFeedback = { text: tag + (err < 0 ? "TOO EARLY!" : "TOO LATE!"), color: "#f87171", timer: 1.2 };
+      shotFeedback = { text: tag + (err < 0 ? "TOO EARLY! ❌" : "TOO LATE! ❌"), color: "#f87171", timer: 1.2 };
     }
-  } else if (absErr <= baseTolerance) {
+  } else if (isGreenRelease) {
     ball.isPerfectShot = true;
-    shotFeedback = { text: tag + (isThreePointer ? "3-PT PERFECT! 🔥" : "PERFECT RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
-  } else if (absErr <= baseTolerance * 1.8) {
-    aimX += (Math.random() - 0.5) * (14 + distRatio * 34);
-    aimY += (Math.random() - 0.5) * (14 + distRatio * 34);
-    shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY" : "SLIGHTLY LATE"), color: "#facc15", timer: 1.2 };
+    shotFeedback = { text: tag + (isThreePointer ? "3-PT GREEN! 🔥" : "GREEN RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
   } else {
-    const missDist = (err < 0 ? -(42 + distRatio * 110) : (42 + distRatio * 110)) * hoop.dir;
-    aimX += missDist;
-    aimY += (Math.random() - 0.5) * (50 + distRatio * 110);
-    shotFeedback = { text: tag + (err < 0 ? "TOO EARLY!" : "TOO LATE!"), color: "#f87171", timer: 1.2 };
+    ball.isPerfectShot = false;
+    // 초록색 구간이 아니면 림 반경(24px) 밖으로 확실히 빗나가도록 오프셋 적용
+    const missOffset = 34 + Math.min(75, (absErr - tolerance) * 140 + distRatio * 28);
+    const missDir = err < 0 ? -hoop.dir : hoop.dir;
+    aimX += missDir * missOffset;
+    aimY += (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 24);
+    if (absErr <= tolerance * 2.0) {
+      shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY ❌" : "SLIGHTLY LATE ❌"), color: "#facc15", timer: 1.2 };
+    } else {
+      shotFeedback = { text: tag + (err < 0 ? "TOO EARLY! ❌" : "TOO LATE! ❌"), color: "#f87171", timer: 1.2 };
+    }
   }
 
   if (hasRemoteKinematics) {
@@ -1471,16 +1473,13 @@ function drawShotUI() {
       const hoop = getTargetHoop(p);
       const distToHoop = Math.hypot(p.x - hoop.x, p.y - hoop.y);
       const isThreePointer = distToHoop > 315;
-      const distRatio = Math.min(1, distToHoop / 700);
-      
-      let baseTolerance = 0.24 - distRatio * 0.16;
-      if (isThreePointer) baseTolerance *= 0.72;
-      const tolerance = baseTolerance;
+      const tolerance = getShotGreenTolerance(distToHoop, isThreePointer);
 
       const greenCenter = 0.85 / 1.15;
-      const greenHalfWidth = (tolerance / 1.15) * 0.5;
+      const greenHalfWidth = tolerance / 1.15;
       const greenStart = Math.max(0, (greenCenter - greenHalfWidth) * barW);
-      const greenWidth = Math.min(barW - greenStart, greenHalfWidth * 2 * barW);
+      const greenEnd = Math.min(barW, (greenCenter + greenHalfWidth) * barW);
+      const greenWidth = Math.max(0, greenEnd - greenStart);
 
       ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
       ctx.fillRect(bx - 2, by - 2, barW + 4, barH + 4);
@@ -1490,7 +1489,7 @@ function drawShotUI() {
 
       const fillRatio = Math.min(1, p.shotCharge / 1.15);
       const inGreen = Math.abs(p.shotCharge - 0.85) <= tolerance;
-      ctx.fillStyle = inGreen ? "#4ade80" : (p.shotCharge > 0.935 ? "#f87171" : "#facc15");
+      ctx.fillStyle = inGreen ? "#4ade80" : (p.shotCharge > 0.85 + tolerance ? "#f87171" : "#facc15");
       ctx.fillRect(bx, by, barW * fillRatio, barH);
 
       ctx.strokeStyle = "#f8fafc"; ctx.lineWidth = 1.5;
@@ -1543,26 +1542,11 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
   p.vy += (targetVY - p.vy) * blend;
 
   if (p.pushedTimer > 0) p.pushedTimer = Math.max(0, p.pushedTimer - dt);
-  const pushDecay = Math.exp(-7.8 * dt);
-  p.pushVx = (p.pushVx || 0) * pushDecay;
-  p.pushVy = (p.pushVy || 0) * pushDecay;
+  p.pushVx = 0;
+  p.pushVy = 0;
 
-  // 밀리는 동안에는 밀리는 반대 방향(상대 쪽)으로 파고드는 입력 속도를 억제해 확실히 밀려나도록 처리
-  let moveVx = p.vx;
-  let moveVy = p.vy;
-  const pushMag = Math.hypot(p.pushVx, p.pushVy);
-  if (p.pushedTimer > 0 && pushMag > 20) {
-    const pnx = p.pushVx / pushMag;
-    const pny = p.pushVy / pushMag;
-    const againstPush = moveVx * pnx + moveVy * pny;
-    if (againstPush < 0) {
-      moveVx -= pnx * againstPush * 0.68;
-      moveVy -= pny * againstPush * 0.68;
-    }
-  }
-
-  p.x += (moveVx + p.pushVx) * dt;
-  p.y += (moveVy + p.pushVy) * dt;
+  p.x += p.vx * dt;
+  p.y += p.vy * dt;
 
   if (p.z > 0 || p.vz > 0) {
     p.z += p.vz * dt;
@@ -1627,14 +1611,9 @@ function updateRemoteSmooth(dt) {
     const remoteP = players[myRole === 1 ? 1 : 0];
     remoteTarget.timeSincePacket += dt;
 
-    // 내가 상대를 밀고 있는 동안 예측 밀림 속도(remotePushVx/Vy)를 매 프레임 부드럽게 적분
-    const rPushDecay = Math.exp(-7.8 * dt);
-    remoteP.remotePushVx = (remoteP.remotePushVx || 0) * rPushDecay;
-    remoteP.remotePushVy = (remoteP.remotePushVy || 0) * rPushDecay;
-
     const extrapDt = remoteTarget.timeSincePacket < 0.25 ? dt : 0;
-    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt + remoteP.remotePushVx * dt));
-    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt + remoteP.remotePushVy * dt));
+    remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
+    remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
 
     const myP = players[myRole - 1];
     if (myP && myP.z <= 6 && remoteTarget.z <= 6) {
@@ -1642,9 +1621,8 @@ function updateRemoteSmooth(dt) {
       const rdy = remoteTarget.y - myP.y;
       const rdist = Math.hypot(rdx, rdy);
       if (rdist < 72 && rdist > 0.001) {
-        const pushOut = (72 - rdist) * (1 - Math.exp(-24 * dt));
-        remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + (rdx / rdist) * pushOut));
-        remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + (rdy / rdist) * pushOut));
+        remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, myP.x + (rdx / rdist) * 72));
+        remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, myP.y + (rdy / rdist) * 72));
       }
     }
 
@@ -1758,7 +1736,7 @@ function updateRemoteSmooth(dt) {
           const crossY = prevY + (ball.y - prevY) * tCross;
           const distAtCross = Math.hypot(crossX - targetH.x, crossY - targetH.y);
           const rimAcceptRadius = ball.isPerfectShot ? 30 : 24;
-          if (distAtCross < rimAcceptRadius) {
+          if (ball.isPerfectShot && distAtCross < rimAcceptRadius) {
             ball.scoredThisShot = true;
             if (targetHIdx >= 0) netSway[targetHIdx] = 1.0;
             ball.x = targetH.x;
@@ -1840,53 +1818,42 @@ function resolveMyCollision(me, other, dt) {
     const strengthAdv = sMe - sOther; // 양수면 내가 더 셈, 음수면 상대가 더 셈
 
     const meTowardOther = Math.max(0, me.vx * nx + me.vy * ny);
-    const otherTowardMe = Math.max(0, -(other.vx * nx + other.vy * ny));
 
-    // 힘 능력치 차이에 따른 밀림 비율
+    // 힘 능력치 차이에 따른 겹침 분배 (합계 1.0 -> 내가 민 만큼만 정확히 상대가 밀려남)
     const advNorm = Math.max(-1, Math.min(1, strengthAdv / 5));
-    const myYield = Math.max(0.08, Math.min(0.95, 0.50 - advNorm * 0.42));
-    const oppYield = Math.max(0.15, Math.min(1.25, 0.55 + advNorm * 0.55));
+    const oppShare = Math.max(0.15, Math.min(0.85, 0.50 + advNorm * 0.35));
+    const myShare = 1.0 - oppShare;
 
-    // 내가 상대 쪽으로 파고드는 속도 성분 부드럽게 감쇠
+    // 내가 상대 쪽으로 파고드는 속도 성분 감쇠 (힘이 강할수록 덜 막히고 밀고 전진)
     if (meTowardOther > 0) {
-      const resist = Math.min(1, Math.max(0.18, 0.35 + myYield * 0.55) * (1 - Math.exp(-26 * dt)));
+      const resist = Math.max(0.20, Math.min(0.90, 0.30 + myShare * 0.65));
       me.vx -= nx * meTowardOther * resist;
       me.vy -= ny * meTowardOther * resist;
     }
 
-    // 내 쪽으로 밀려나는 넉백 (좌표 점프 대신 부드러운 속도 기반 넉백)
-    const myKnockback = (165 + Math.max(0, -strengthAdv) * 55 + otherTowardMe * 0.65) * myYield;
-    const targetMyVx = -nx * myKnockback * 0.78;
-    const targetMyVy = -ny * myKnockback * 0.78;
-    const knockBlend = 1 - Math.exp(-20 * dt);
-    me.pushVx = (me.pushVx || 0) + (targetMyVx - (me.pushVx || 0)) * knockBlend;
-    me.pushVy = (me.pushVy || 0) + (targetMyVy - (me.pushVy || 0)) * knockBlend;
-    if (myYield > 0.45) me.pushedTimer = 0.16;
+    // 겹친 거리(overlap)를 힘 비율대로 즉시 분리 -> 추가 관성/미끄러짐 없이 민 만큼만 이동
+    const myPushBack = overlap * myShare;
+    const oppPushDist = overlap * oppShare;
 
-    // 겹침 보정도 1프레임 순간이동이 아닌 매 프레임 부드러운 탄성 분리로 처리
-    const softSep = overlap * (0.45 + myYield * 0.75) * (1 - Math.exp(-24 * dt));
-    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * softSep));
-    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * softSep));
+    me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * myPushBack));
+    me.y = Math.max(40, Math.min(WORLD.h - 40, me.y - ny * myPushBack));
 
-    // 내가 상대를 밀어내는 힘 (점프 없이 연속 속도로 매끄럽게 밀어냄)
-    if (meTowardOther > 12 || strengthAdv >= 0 || overlap > 1.0) {
-      remotePushIgnoreTimer = 0.22;
+    if (oppPushDist > 0.01) {
+      remotePushIgnoreTimer = 0.14;
+      const pushDx = nx * oppPushDist;
+      const pushDy = ny * oppPushDist;
 
-      const shoveForce = (295 + Math.max(0, strengthAdv) * 72 + meTowardOther * 0.92) * oppYield;
-      const pushBlend = 1 - Math.exp(-22 * dt);
-      other.remotePushVx = (other.remotePushVx || 0) + (nx * shoveForce - (other.remotePushVx || 0)) * pushBlend;
-      other.remotePushVy = (other.remotePushVy || 0) + (ny * shoveForce - (other.remotePushVy || 0)) * pushBlend;
+      other.x = Math.max(75, Math.min(WORLD.w - 75, other.x + pushDx));
+      other.y = Math.max(40, Math.min(WORLD.h - 40, other.y + pushDy));
+      remoteTarget.x = other.x;
+      remoteTarget.y = other.y;
 
-      if (bodyPushCooldown <= 0) {
-        bodyPushCooldown = 0.025;
-        if (socket) {
-          socket.volatile.emit("playerAction", {
-            type: "bodyPush",
-            nx: Math.round(nx * 1000) / 1000,
-            ny: Math.round(ny * 1000) / 1000,
-            force: Math.round(shoveForce)
-          });
-        }
+      if (socket) {
+        socket.volatile.emit("playerAction", {
+          type: "bodyPush",
+          dx: Math.round(pushDx * 100) / 100,
+          dy: Math.round(pushDy * 100) / 100
+        });
       }
     }
   }
@@ -2092,7 +2059,7 @@ function update(dt) {
         const distAtCross = Math.hypot(crossX - h.x, crossY - h.y);
         const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 30 : 24;
 
-        if (crossedRimPlane && distAtCross < rimAcceptRadius) {
+        if (crossedRimPlane && distAtCross < rimAcceptRadius && (ball.isPerfectShot || h !== targetH)) {
           ball.scoredThisShot = true;
           if (h === targetH) {
             const pts = ball.currentShotPoints || 2;
@@ -2120,7 +2087,7 @@ function update(dt) {
           }
         } else if (!ball.scoredThisShot && !(ball.isPerfectShot && h === targetH) && ball.vz < 0) {
           const distToHoop = Math.hypot(ball.x - h.x, ball.y - h.y);
-          if (Math.abs(ball.z - h.z) < 8 && distToHoop >= rimAcceptRadius && distToHoop < 23) {
+          if (Math.abs(ball.z - h.z) < 10 && distToHoop < 25) {
             const nx = (ball.x - h.x) / distToHoop;
             const ny = (ball.y - h.y) / distToHoop;
             ball.vx = nx * 130 + (Math.random() - 0.5) * 40;
