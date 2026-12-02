@@ -320,8 +320,8 @@ if (!socket) {
     remoteP.vx = data.vx;
     remoteP.vy = data.vy;
     remoteP.dribbleHand = data.dribbleHand;
-    remoteP.shooting = data.shooting;
-    remoteP.blocking = data.blocking;
+    remoteP.shooting = data.z > 0 ? data.shooting : false;
+    remoteP.blocking = data.z > 0 ? data.blocking : false;
     remoteP.shotCharge = data.shotCharge;
     remoteP.shotReleased = data.shotReleased;
     remoteP.isFake = data.isFake;
@@ -608,7 +608,14 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
     socket.emit("playerAction", { type: "releaseShot", shotCharge: p.shotCharge });
   }
 
-  if (myRole !== 1) return;
+  if (myRole !== 1) {
+    // 2P 화면에서 슛을 뗀 직후 공 소유권을 임시 해제해 손에 공이 붙어 굳는 현상 방지
+    if (ball.owner === p.id) {
+      ball.owner = null;
+      ball.state = "flying";
+    }
+    return;
+  }
   // 1P 서버(방장) 측에서도 이미 공을 뺏겼다면 슛 발사 무효 처리
   if (ball.owner !== p.id) {
     p.shooting = false;
@@ -1246,8 +1253,19 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
     if (p.z <= 0) {
       p.z = 0; p.vz = 0;
       if (p.shooting && !p.shotReleased) releaseJumpShot(p);
-      p.shooting = false; p.blocking = false;
+      p.shooting = false; p.blocking = false; p.shotReleased = false;
     }
+  } else if (p.shooting || p.blocking) {
+    // 땅에 있는데도 shooting/blocking 플래그가 남아 굳는 현상 강제 해제
+    p.shooting = false;
+    p.blocking = false;
+    p.shotReleased = false;
+  }
+
+  // 2P가 공을 뺏긴 직후 슛 키를 눌렀을 때 슛 모션에 갇히지 않도록 즉시 해제
+  if (p.shooting && ball.owner !== null && ball.owner !== p.id) {
+    p.shooting = false;
+    p.shotReleased = false;
   }
 
   if (p.shooting && !p.shotReleased) {
