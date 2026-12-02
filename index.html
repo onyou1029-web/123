@@ -277,8 +277,14 @@ if (!socket) {
   });
 
   socket.on("startGame", (configs) => {
-    applyPlayerConfig(0, configs[1]);
-    applyPlayerConfig(1, configs[2]);
+    const c1 = (configs && configs[1]) || (myRole === 1 ? mySavedConfig : null);
+    const c2 = (configs && configs[2]) || (myRole === 2 ? mySavedConfig : null);
+    applyPlayerConfig(0, c1);
+    applyPlayerConfig(1, c2);
+    if ((myRole === 1 || myRole === 2) && mySavedConfig) {
+      applyPlayerConfig(myRole - 1, mySavedConfig);
+      socket.emit("playerAction", { type: "syncConfig", role: myRole, cfg: mySavedConfig });
+    }
     document.getElementById('setupScreen').classList.add('hidden');
     gameStarted = true;
   });
@@ -288,7 +294,9 @@ if (!socket) {
     const remoteP = players[remoteIdx];
     if (!remoteP) return;
 
-    if (action.type === "toggleHand") toggleDribbleHand(remoteP, true);
+    if (action.type === "syncConfig" && (action.role === 1 || action.role === 2)) {
+      applyPlayerConfig(action.role - 1, action.cfg);
+    } else if (action.type === "toggleHand") toggleDribbleHand(remoteP, true);
     else if (action.type === "jump") startJumpOrBlock(remoteP, true);
     else if (action.type === "startFake") startShotFake(remoteP, true);
     else if (action.type === "endFake") endShotFake(remoteP, true);
@@ -434,34 +442,43 @@ function sendReady() {
   readyBtn.textContent = "상대방 준비 대기 중... ⏳";
 
   const config = {
-    strength: parseInt(document.getElementById('range_strength').value),
-    speed: parseInt(document.getElementById('range_speed').value),
-    jump: parseInt(document.getElementById('range_jump').value),
+    strength: parseInt(document.getElementById('range_strength').value, 10),
+    speed: parseInt(document.getElementById('range_speed').value, 10),
+    jump: parseInt(document.getElementById('range_jump').value, 10),
     arm: parseFloat(document.getElementById('range_arm').value),
     leg: parseFloat(document.getElementById('range_leg').value),
     torso: parseFloat(document.getElementById('range_torso').value),
     skill: document.getElementById('mySkill').value
   };
+  mySavedConfig = config;
+  if (myRole === 1 || myRole === 2) {
+    applyPlayerConfig(myRole - 1, config);
+  }
   socket.emit("playerReady", config);
 }
 
+let mySavedConfig = null;
+
 function applyPlayerConfig(pIndex, cfg) {
   if (!cfg) return;
-  const isSecret = (cfg.strength === 1 && cfg.speed === 1 && cfg.jump === 1);
+  const s = Number(cfg.strength);
+  const sp = Number(cfg.speed);
+  const j = Number(cfg.jump);
+  const isSecret = (s === 1 && sp === 1 && j === 1);
   if (isSecret) {
     players[pIndex].strength = 15;
     players[pIndex].walkSpeed = (150 + 10 * 20) * 1.5;
     players[pIndex].runSpeed = (300 + 10 * 25) * 1.5;
     players[pIndex].jumpPower = (190 + 10 * 12) * 1.5;
   } else {
-    players[pIndex].strength = cfg.strength;
-    players[pIndex].walkSpeed = 150 + cfg.speed * 20;
-    players[pIndex].runSpeed = 300 + cfg.speed * 25;
-    players[pIndex].jumpPower = 190 + cfg.jump * 12;
+    players[pIndex].strength = s;
+    players[pIndex].walkSpeed = 150 + sp * 20;
+    players[pIndex].runSpeed = 300 + sp * 25;
+    players[pIndex].jumpPower = 190 + j * 12;
   }
-  players[pIndex].armLength = cfg.arm;
-  players[pIndex].legLength = cfg.leg;
-  players[pIndex].torsoLength = cfg.torso;
+  players[pIndex].armLength = Number(cfg.arm) || 1.0;
+  players[pIndex].legLength = Number(cfg.leg) || 1.0;
+  players[pIndex].torsoLength = Number(cfg.torso) || 1.0;
   players[pIndex].skill = cfg.skill;
 }
 
@@ -1415,8 +1432,8 @@ function updateRemoteSmooth(dt) {
           ballTarget.vy *= Math.pow(0.2, extrapDt);
         }
       }
-      if (ballTarget.x < 70) { ballTarget.x = 70; ballTarget.vx = Math.abs(ballTarget.vx) * 0.65; }
-      else if (ballTarget.x > WORLD.w - 70) { ballTarget.x = WORLD.w - 70; ballTarget.vx = -Math.abs(ballTarget.vx) * 0.65; }
+      if (ballTarget.x < 24) { ballTarget.x = 24; ballTarget.vx = Math.abs(ballTarget.vx) * 0.65; }
+      else if (ballTarget.x > WORLD.w - 24) { ballTarget.x = WORLD.w - 24; ballTarget.vx = -Math.abs(ballTarget.vx) * 0.65; }
 
       if (ballTarget.y < 38) { ballTarget.y = 38; ballTarget.vy = Math.abs(ballTarget.vy) * 0.65; }
       else if (ballTarget.y > WORLD.h - 38) { ballTarget.y = WORLD.h - 38; ballTarget.vy = -Math.abs(ballTarget.vy) * 0.65; }
@@ -1657,8 +1674,8 @@ function update(dt) {
         }
       }
 
-      if (ball.x < 70) { ball.x = 70; ball.vx = Math.abs(ball.vx) * 0.65; }
-      else if (ball.x > WORLD.w - 70) { ball.x = WORLD.w - 70; ball.vx = -Math.abs(ball.vx) * 0.65; }
+      if (ball.x < 24) { ball.x = 24; ball.vx = Math.abs(ball.vx) * 0.65; }
+      else if (ball.x > WORLD.w - 24) { ball.x = WORLD.w - 24; ball.vx = -Math.abs(ball.vx) * 0.65; }
 
       if (ball.y < 38) { ball.y = 38; ball.vy = Math.abs(ball.vy) * 0.65; }
       else if (ball.y > WORLD.h - 38) { ball.y = WORLD.h - 38; ball.vy = -Math.abs(ball.vy) * 0.65; }
