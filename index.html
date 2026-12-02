@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>피파 스타일 2.5D 온라인 농구 게임</title>
-<script src="/socket.io/socket.io.js"></script>
+<script src="https://one23-1-b7oq.onrender.com/socket.io/socket.io.js"></script>
 <style>
   * { box-sizing: border-box; }
   body {
@@ -109,7 +109,7 @@
   <div class="game-container" style="position: relative;">
     <div id="setupScreen" class="setup-screen">
       <h1 style="margin-bottom: 6px; font-size: 23px;">🏀 온라인 선수 커스텀 (능력치 합계 최대 20)</h1>
-      <div id="roomStatusBanner" class="status-banner">서버에 접속하는 중입니다...</div>
+      <div id="roomStatusBanner" class="status-banner">서버에 접속하는 중입니다... (무료 서버는 첫 깨어남에 30~50초 걸릴 수 있습니다)</div>
       
       <div class="setup-single">
         <div class="player-setup">
@@ -172,7 +172,9 @@
 </main>
 
 <script>
-const socket = io();
+const SERVER_URL = "https://one23-1-b7oq.onrender.com";
+const socket = typeof io !== "undefined" ? io(SERVER_URL) : null;
+
 let myRole = 0; // 1: 1P(호스트), 2: 2P(게스트), 0: 관전자
 let isReady = false;
 let gameStarted = false;
@@ -185,46 +187,112 @@ const setupRoleText = document.getElementById("setupRoleText");
 const switchHandBtn = document.getElementById("switchHandBtn");
 const handLabel = document.getElementById("handLabel");
 
-socket.on("assignRole", ({ role }) => {
-  myRole = role;
-  if (role === 1) {
-    myRoleBadge.textContent = "🔴 나는 1P (빨강)";
-    myRoleBadge.style.borderColor = "#ef4444";
-    myRoleBadge.style.color = "#fca5a5";
-    setupTitle.style.borderColor = "#ef4444";
-    setupTitle.style.color = "#fca5a5";
-    setupRoleText.textContent = "🔴 1P 내 선수 설정";
-    switchHandBtn.className = "btn btn-hand";
-    readyBtn.disabled = false;
-    readyBtn.textContent = "준비 완료 (READY) 🚀";
-  } else if (role === 2) {
-    myRoleBadge.textContent = "🔵 나는 2P (파랑)";
-    myRoleBadge.style.borderColor = "#3b82f6";
-    myRoleBadge.style.color = "#93c5fd";
-    setupTitle.style.borderColor = "#3b82f6";
-    setupTitle.style.color = "#93c5fd";
-    setupRoleText.textContent = "🔵 2P 내 선수 설정";
-    switchHandBtn.className = "btn btn-hand-2p";
-    handLabel.textContent = "왼손 (L)";
-    readyBtn.disabled = false;
-    readyBtn.textContent = "준비 완료 (READY) 🚀";
-  } else {
-    myRoleBadge.textContent = "👀 관전 모드 (방 가득 참)";
-    readyBtn.disabled = true;
-    readyBtn.textContent = "현재 1P, 2P 대전 중";
-  }
-});
+if (!socket) {
+  myRoleBadge.textContent = "❌ 서버 스크립트 로드 실패";
+  roomStatusBanner.textContent = "Render 서버(https://one23-1-b7oq.onrender.com)가 깨어나는 중입니다. 30초 후 새로고침해 주세요.";
+} else {
+  socket.on("assignRole", ({ role }) => {
+    myRole = role;
+    if (role === 1) {
+      myRoleBadge.textContent = "🔴 나는 1P (빨강)";
+      myRoleBadge.style.borderColor = "#ef4444";
+      myRoleBadge.style.color = "#fca5a5";
+      setupTitle.style.borderColor = "#ef4444";
+      setupTitle.style.color = "#fca5a5";
+      setupRoleText.textContent = "🔴 1P 내 선수 설정";
+      switchHandBtn.className = "btn btn-hand";
+      readyBtn.disabled = false;
+      readyBtn.textContent = "준비 완료 (READY) 🚀";
+    } else if (role === 2) {
+      myRoleBadge.textContent = "🔵 나는 2P (파랑)";
+      myRoleBadge.style.borderColor = "#3b82f6";
+      myRoleBadge.style.color = "#93c5fd";
+      setupTitle.style.borderColor = "#3b82f6";
+      setupTitle.style.color = "#93c5fd";
+      setupRoleText.textContent = "🔵 2P 내 선수 설정";
+      switchHandBtn.className = "btn btn-hand-2p";
+      handLabel.textContent = "왼손 (L)";
+      readyBtn.disabled = false;
+      readyBtn.textContent = "준비 완료 (READY) 🚀";
+    } else {
+      myRoleBadge.textContent = "👀 관전 모드 (방 가득 참)";
+      readyBtn.disabled = true;
+      readyBtn.textContent = "현재 1P, 2P 대전 중";
+    }
+  });
 
-socket.on("roomStatus", (status) => {
-  const p1Text = status.p1Connected ? (status.p1Ready ? "1P 준비완료✅" : "1P 설정중⏳") : "1P 대기중...";
-  const p2Text = status.p2Connected ? (status.p2Ready ? "2P 준비완료✅" : "2P 설정중⏳") : "2P 대기중...";
-  roomStatusBanner.textContent = `[접속 현황] ${p1Text}  vs  ${p2Text}`;
-});
+  socket.on("roomStatus", (status) => {
+    const p1Text = status.p1Connected ? (status.p1Ready ? "1P 준비완료✅" : "1P 설정중⏳") : "1P 대기중...";
+    const p2Text = status.p2Connected ? (status.p2Ready ? "2P 준비완료✅" : "2P 설정중⏳") : "2P 대기중...";
+    roomStatusBanner.textContent = `[접속 현황] ${p1Text}  vs  ${p2Text}`;
+  });
 
-socket.on("playerLeft", ({ role }) => {
-  alert(`${role}P 플레이어가 나갔습니다. 페이지를 새로고침하여 다시 매칭하세요.`);
-  location.reload();
-});
+  socket.on("playerLeft", ({ role }) => {
+    alert(`${role}P 플레이어가 나갔습니다. 페이지를 새로고침하여 다시 매칭하세요.`);
+    location.reload();
+  });
+
+  socket.on("startGame", (configs) => {
+    applyPlayerConfig(0, configs[1]);
+    applyPlayerConfig(1, configs[2]);
+    document.getElementById('setupScreen').classList.add('hidden');
+    gameStarted = true;
+  });
+
+  socket.on("remotePlayerAction", (action) => {
+    const remoteIdx = myRole === 1 ? 1 : 0;
+    const remoteP = players[remoteIdx];
+    if (!remoteP) return;
+
+    if (action.type === "toggleHand") toggleDribbleHand(remoteP, true);
+    else if (action.type === "jump") startJumpOrBlock(remoteP, true);
+    else if (action.type === "startFake") startShotFake(remoteP, true);
+    else if (action.type === "endFake") endShotFake(remoteP, true);
+    else if (action.type === "releaseShot") releaseJumpShot(remoteP, true, action.shotCharge);
+  });
+
+  socket.on("remotePlayerState", (data) => {
+    const remoteIdx = myRole === 1 ? 1 : 0;
+    const remoteP = players[remoteIdx];
+    if (!remoteP) return;
+
+    remoteP.x = data.x;
+    remoteP.y = data.y;
+    remoteP.z = data.z;
+    remoteP.vx = data.vx;
+    remoteP.vy = data.vy;
+    remoteP.angle = data.angle;
+    remoteP.phase = data.phase;
+    remoteP.dribblePhase = data.dribblePhase;
+    remoteP.dribbleHand = data.dribbleHand;
+    remoteP.handBlend = data.handBlend;
+    remoteP.shooting = data.shooting;
+    remoteP.blocking = data.blocking;
+    remoteP.shotCharge = data.shotCharge;
+    remoteP.shotReleased = data.shotReleased;
+    remoteP.isFake = data.isFake;
+    remoteP.betweenTimer = data.betweenTimer;
+    remoteP.stamina = data.stamina;
+    remoteP.isExhausted = data.isExhausted;
+    remoteP.isRunningRemote = data.isRunning;
+  });
+
+  socket.on("remoteWorldState", (data) => {
+    if (myRole === 1) return;
+    ball.x = data.ball.x;
+    ball.y = data.ball.y;
+    ball.z = data.ball.z;
+    ball.owner = data.ball.owner;
+    ball.state = data.ball.state;
+
+    scores = data.scores;
+    scoreVal1.textContent = scores[1];
+    scoreVal2.textContent = scores[2];
+
+    shotFeedback = data.shotFeedback;
+    netSway = data.netSway;
+  });
+}
 
 function updateStatCap(changedStat) {
   const elStr = document.getElementById('range_strength');
@@ -250,7 +318,7 @@ function updateStatCap(changedStat) {
 }
 
 function sendReady() {
-  if (myRole !== 1 && myRole !== 2 || isReady) return;
+  if (!socket || (myRole !== 1 && myRole !== 2) || isReady) return;
   isReady = true;
   readyBtn.disabled = true;
   readyBtn.textContent = "상대방 준비 대기 중... ⏳";
@@ -278,13 +346,6 @@ function applyPlayerConfig(pIndex, cfg) {
   players[pIndex].torsoLength = cfg.torso;
   players[pIndex].skill = cfg.skill;
 }
-
-socket.on("startGame", (configs) => {
-  applyPlayerConfig(0, configs[1]);
-  applyPlayerConfig(1, configs[2]);
-  document.getElementById('setupScreen').classList.add('hidden');
-  gameStarted = true;
-});
 
 const canvas = document.getElementById("game");
 const ctx = canvas.getContext("2d");
@@ -358,7 +419,7 @@ function toggleDribbleHand(p, fromRemote = false) {
     shotFeedback = { text: p.id + "P LIGHTNING BETWEEN! ⚡", color: "#38bdf8", timer: 0.7 };
   }
 
-  if (!fromRemote && p.id === myRole) {
+  if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", { type: "toggleHand" });
   }
 }
@@ -396,7 +457,7 @@ function startJumpOrBlock(p, fromRemote = false) {
     p.vz = (p.jumpPower || 235) * 1.1;
   }
 
-  if (!fromRemote && p.id === myRole) {
+  if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", { type: "jump" });
   }
 }
@@ -409,7 +470,7 @@ function startShotFake(p, fromRemote = false) {
   const hoop = getTargetHoop(p);
   p.angle = Math.atan2(hoop.y - p.y, hoop.x - p.x);
 
-  if (!fromRemote && p.id === myRole) {
+  if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", { type: "startFake" });
   }
 }
@@ -419,7 +480,7 @@ function endShotFake(p, fromRemote = false) {
   p.isFake = false;
   p.shotCharge = 0;
 
-  if (!fromRemote && p.id === myRole) {
+  if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", { type: "endFake" });
   }
 }
@@ -431,11 +492,10 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   p.shotReleased = true;
   p.shotReleaseTimer = 0.38;
 
-  if (!fromRemote && p.id === myRole) {
+  if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", { type: "releaseShot", shotCharge: p.shotCharge });
   }
 
-  // 공 물리 발사 계산은 호스트(1P)가 담당
   if (myRole !== 1) return;
 
   ball.owner = null;
@@ -506,64 +566,6 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   ball.currentShotPoints = pointsVal;
 }
 
-// 상대방 액션 수신
-socket.on("remotePlayerAction", (action) => {
-  const remoteIdx = myRole === 1 ? 1 : 0;
-  const remoteP = players[remoteIdx];
-  if (!remoteP) return;
-
-  if (action.type === "toggleHand") toggleDribbleHand(remoteP, true);
-  else if (action.type === "jump") startJumpOrBlock(remoteP, true);
-  else if (action.type === "startFake") startShotFake(remoteP, true);
-  else if (action.type === "endFake") endShotFake(remoteP, true);
-  else if (action.type === "releaseShot") releaseJumpShot(remoteP, true, action.shotCharge);
-});
-
-// 상대방 위치/상태 수신
-socket.on("remotePlayerState", (data) => {
-  const remoteIdx = myRole === 1 ? 1 : 0;
-  const remoteP = players[remoteIdx];
-  if (!remoteP) return;
-
-  remoteP.x = data.x;
-  remoteP.y = data.y;
-  remoteP.z = data.z;
-  remoteP.vx = data.vx;
-  remoteP.vy = data.vy;
-  remoteP.angle = data.angle;
-  remoteP.phase = data.phase;
-  remoteP.dribblePhase = data.dribblePhase;
-  remoteP.dribbleHand = data.dribbleHand;
-  remoteP.handBlend = data.handBlend;
-  remoteP.shooting = data.shooting;
-  remoteP.blocking = data.blocking;
-  remoteP.shotCharge = data.shotCharge;
-  remoteP.shotReleased = data.shotReleased;
-  remoteP.isFake = data.isFake;
-  remoteP.betweenTimer = data.betweenTimer;
-  remoteP.stamina = data.stamina;
-  remoteP.isExhausted = data.isExhausted;
-  remoteP.isRunningRemote = data.isRunning;
-});
-
-// 1P 호스트로부터 공/점수/피드백 상태 수신 (2P 및 관전자용)
-socket.on("remoteWorldState", (data) => {
-  if (myRole === 1) return;
-  ball.x = data.ball.x;
-  ball.y = data.ball.y;
-  ball.z = data.ball.z;
-  ball.owner = data.ball.owner;
-  ball.state = data.ball.state;
-
-  scores = data.scores;
-  scoreVal1.textContent = scores[1];
-  scoreVal2.textContent = scores[2];
-
-  shotFeedback = data.shotFeedback;
-  netSway = data.netSway;
-});
-
-// 공통 키보드 입력 (내 역할의 캐릭터만 제어)
 addEventListener("keydown", (e) => {
   if (!gameStarted || (myRole !== 1 && myRole !== 2)) return;
   const k = e.key.toLowerCase();
@@ -1192,7 +1194,6 @@ function resolvePlayerCollisions() {
 }
 
 function update(dt) {
-  // 1. 내 캐릭터 물리 업데이트 및 서버 전송
   if (myRole === 1 || myRole === 2) {
     const me = players[myRole - 1];
     let dx = 0, dy = 0;
@@ -1205,20 +1206,21 @@ function update(dt) {
     updateSinglePlayer(me, dx, dy, keys.shift, dt);
     resolvePlayerCollisions();
 
-    socket.emit("playerState", {
-      x: me.x, y: me.y, z: me.z,
-      vx: me.vx, vy: me.vy, angle: me.angle,
-      phase: me.phase, dribblePhase: me.dribblePhase,
-      dribbleHand: me.dribbleHand, handBlend: me.handBlend,
-      shooting: me.shooting, blocking: me.blocking,
-      shotCharge: me.shotCharge, shotReleased: me.shotReleased,
-      isFake: me.isFake, betweenTimer: me.betweenTimer,
-      stamina: me.stamina, isExhausted: me.isExhausted,
-      isRunning: keys.shift
-    });
+    if (socket) {
+      socket.emit("playerState", {
+        x: me.x, y: me.y, z: me.z,
+        vx: me.vx, vy: me.vy, angle: me.angle,
+        phase: me.phase, dribblePhase: me.dribblePhase,
+        dribbleHand: me.dribbleHand, handBlend: me.handBlend,
+        shooting: me.shooting, blocking: me.blocking,
+        shotCharge: me.shotCharge, shotReleased: me.shotReleased,
+        isFake: me.isFake, betweenTimer: me.betweenTimer,
+        stamina: me.stamina, isExhausted: me.isExhausted,
+        isRunning: keys.shift
+      });
+    }
   }
 
-  // 2. 공 물리, 스틸, 골 판정은 호스트(1P)가 연산 후 2P에게 동기화
   if (myRole === 1) {
     if (ball.stealCooldown > 0) ball.stealCooldown = Math.max(0, ball.stealCooldown - dt);
 
@@ -1354,12 +1356,14 @@ function update(dt) {
     for (let i = 0; i < 2; i++) netSway[i] = Math.max(0, netSway[i] - dt * 1.1);
     if (shotFeedback.timer > 0) shotFeedback.timer = Math.max(0, shotFeedback.timer - dt);
 
-    socket.emit("worldState", {
-      ball: { x: ball.x, y: ball.y, z: ball.z, owner: ball.owner, state: ball.state },
-      scores: scores,
-      shotFeedback: shotFeedback,
-      netSway: netSway
-    });
+    if (socket) {
+      socket.emit("worldState", {
+        ball: { x: ball.x, y: ball.y, z: ball.z, owner: ball.owner, state: ball.state },
+        scores: scores,
+        shotFeedback: shotFeedback,
+        netSway: netSway
+      });
+    }
   }
 }
 
