@@ -361,8 +361,10 @@ if (!socket) {
     remoteP.vx = data.vx;
     remoteP.vy = data.vy;
     remoteP.dribbleHand = data.dribbleHand;
-    remoteP.shooting = data.z > 0 ? data.shooting : false;
-    remoteP.blocking = data.z > 0 ? data.blocking : false;
+    if (data.shooting) remoteP.shooting = true;
+    else if (data.z === 0 && !remoteP.shotReleased) remoteP.shooting = false;
+    if (data.blocking) remoteP.blocking = true;
+    else if (data.z === 0) remoteP.blocking = false;
     remoteP.shotCharge = data.shotCharge;
     remoteP.shotReleased = data.shotReleased;
     remoteP.isFake = data.isFake;
@@ -622,8 +624,11 @@ function endShotFake(p, fromRemote = false) {
 }
 
 function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
-  if (!p.shooting || p.shotReleased) return;
   if (remoteCharge !== null) p.shotCharge = remoteCharge;
+  if (fromRemote && !p.shooting && ball.owner === p.id) {
+    p.shooting = true;
+  }
+  if (!p.shooting || p.shotReleased) return;
 
   p.shotReleased = true;
   p.shotReleaseTimer = 0.38;
@@ -686,7 +691,7 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   const err = p.shotCharge - ideal;
   const absErr = Math.abs(err);
   const distRatio = Math.min(1, distToHoop / 700);
-  let baseTolerance = (0.24 - distRatio * 0.16) * (isThreePointer ? 0.72 : 1);
+  let baseTolerance = (0.30 - distRatio * 0.14) * (isThreePointer ? 0.82 : 1);
 
   let aimX = hoop.x;
   let aimY = hoop.y;
@@ -696,8 +701,8 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
     ball.isPerfectShot = true;
     shotFeedback = { text: tag + (isThreePointer ? "3-PT PERFECT! 🔥" : "PERFECT RELEASE! 🔥"), color: "#4ade80", timer: 1.4 };
   } else if (absErr <= baseTolerance * 1.8) {
-    aimX += (Math.random() - 0.5) * (16 + distRatio * 42);
-    aimY += (Math.random() - 0.5) * (16 + distRatio * 42);
+    aimX += (Math.random() - 0.5) * (14 + distRatio * 34);
+    aimY += (Math.random() - 0.5) * (14 + distRatio * 34);
     shotFeedback = { text: tag + (err < 0 ? "SLIGHTLY EARLY" : "SLIGHTLY LATE"), color: "#facc15", timer: 1.2 };
   } else {
     const missDist = (err < 0 ? -(42 + distRatio * 110) : (42 + distRatio * 110)) * hoop.dir;
@@ -707,12 +712,11 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   }
 
   const dist = Math.hypot(aimX - ball.x, aimY - ball.y);
-  const flightTime = Math.max(0.58, Math.min(1.28, 0.52 + dist / 720));
   const gravity = 680;
 
-  // 림 정중앙을 위에서 아래로 넉넉히 통과하도록 비행 시간과 목표 Z를 높게 설정 (앞림 걸림 방지)
-  const adjFlightTime = Math.max(0.76, Math.min(1.38, 0.68 + dist / 680));
-  const targetZAtCenter = hoop.z + 4;
+  // 림 정중앙(hoop.z)을 정확히 통과하도록 비행 시간과 목표 Z 설정
+  const adjFlightTime = Math.max(0.72, Math.min(1.32, 0.62 + dist / 700));
+  const targetZAtCenter = hoop.z;
   ball.vx = (aimX - ball.x) / adjFlightTime;
   ball.vy = (aimY - ball.y) / adjFlightTime;
   ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * adjFlightTime * adjFlightTime) / adjFlightTime;
@@ -1624,7 +1628,7 @@ function update(dt) {
         }
 
         const distAtCross = Math.hypot(crossX - h.x, crossY - h.y);
-        const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 26 : 19.5;
+        const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 30 : 24;
 
         if (crossedRimPlane && distAtCross < rimAcceptRadius) {
           ball.scoredThisShot = true;
