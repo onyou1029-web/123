@@ -293,6 +293,39 @@ if (!socket) {
     else if (action.type === "startFake") startShotFake(remoteP, true);
     else if (action.type === "endFake") endShotFake(remoteP, true);
     else if (action.type === "releaseShot") releaseJumpShot(remoteP, true, action.shotCharge);
+    else if (action.type === "syncSteal" && myRole !== 1) {
+      ball.owner = action.newOwner;
+      ball.state = "dribble";
+      ball.stealCooldown = 1.1;
+      ballTarget.vx = 0;
+      ballTarget.vy = 0;
+      ballTarget.vz = 0;
+      const victim = players[(action.newOwner === 1 ? 2 : 1) - 1];
+      if (victim) {
+        victim.shooting = false;
+        victim.isFake = false;
+        victim.shotReleased = false;
+      }
+      shotFeedback = { text: action.newOwner + "P STEAL! ⚡", color: "#fbbf24", timer: 1.0 };
+    } else if (action.type === "syncShotLaunch" && myRole !== 1) {
+      ball.owner = null;
+      ball.lastShooter = action.shooter;
+      ball.state = "flying";
+      ball.x = action.x;
+      ball.y = action.y;
+      ball.z = action.z;
+      ball.vx = action.vx;
+      ball.vy = action.vy;
+      ball.vz = action.vz;
+      ballTarget.hasData = true;
+      ballTarget.x = action.x;
+      ballTarget.y = action.y;
+      ballTarget.z = action.z;
+      ballTarget.vx = action.vx;
+      ballTarget.vy = action.vy;
+      ballTarget.vz = action.vz;
+      ballTarget.timeSincePacket = 0;
+    }
   });
 
   socket.on("remotePlayerState", (data) => {
@@ -352,7 +385,6 @@ if (!socket) {
     if (ball.owner !== data.ball.owner) {
       ball.owner = data.ball.owner;
       ball.stealCooldown = 1.0;
-      // 소유권이 바뀌면 기존 비행 예측 데이터 초기화
       if (ball.owner !== null) {
         ballTarget.vx = 0;
         ballTarget.vy = 0;
@@ -369,40 +401,6 @@ if (!socket) {
       shotFeedback = data.shotFeedback;
     }
     netSway = data.netSway;
-  });
-
-  // 1P가 스틸이나 슛 발사를 확정했을 때 즉시 반영 (지연/유실 방지)
-  socket.on("remotePlayerAction", (action) => {
-    if (action.type === "syncSteal" && myRole !== 1) {
-      ball.owner = action.newOwner;
-      ball.state = "dribble";
-      ball.stealCooldown = 1.1;
-      const victim = players[(action.newOwner === 1 ? 2 : 1) - 1];
-      if (victim) {
-        victim.shooting = false;
-        victim.isFake = false;
-        victim.shotReleased = false;
-      }
-      shotFeedback = { text: action.newOwner + "P STEAL! ⚡", color: "#fbbf24", timer: 1.0 };
-    } else if (action.type === "syncShotLaunch" && myRole !== 1) {
-      ball.owner = null;
-      ball.lastShooter = action.shooter;
-      ball.state = "flying";
-      ball.x = action.x;
-      ball.y = action.y;
-      ball.z = action.z;
-      ball.vx = action.vx;
-      ball.vy = action.vy;
-      ball.vz = action.vz;
-      ballTarget.hasData = true;
-      ballTarget.x = action.x;
-      ballTarget.y = action.y;
-      ballTarget.z = action.z;
-      ballTarget.vx = action.vx;
-      ballTarget.vy = action.vy;
-      ballTarget.vz = action.vz;
-      ballTarget.timeSincePacket = 0;
-    }
   });
 }
 
@@ -609,14 +607,13 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   }
 
   if (myRole !== 1) {
-    // 2P 화면에서 슛을 뗀 직후 공 소유권을 임시 해제해 손에 공이 붙어 굳는 현상 방지
     if (ball.owner === p.id) {
       ball.owner = null;
       ball.state = "flying";
     }
     return;
   }
-  // 1P 서버(방장) 측에서도 이미 공을 뺏겼다면 슛 발사 무효 처리
+
   if (ball.owner !== p.id) {
     p.shooting = false;
     p.shotReleased = false;
@@ -1256,13 +1253,11 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
       p.shooting = false; p.blocking = false; p.shotReleased = false;
     }
   } else if (p.shooting || p.blocking) {
-    // 땅에 있는데도 shooting/blocking 플래그가 남아 굳는 현상 강제 해제
     p.shooting = false;
     p.blocking = false;
     p.shotReleased = false;
   }
 
-  // 2P가 공을 뺏긴 직후 슛 키를 눌렀을 때 슛 모션에 갇히지 않도록 즉시 해제
   if (p.shooting && ball.owner !== null && ball.owner !== p.id) {
     p.shooting = false;
     p.shotReleased = false;
@@ -1312,7 +1307,7 @@ function updateRemoteSmooth(dt) {
     const remoteP = players[myRole === 1 ? 1 : 0];
     remoteTarget.timeSincePacket += dt;
 
-    const extrapDt = remoteTarget.timeSincePacket < 0.15 ? dt : 0;
+    const extrapDt = remoteTarget.timeSincePacket < 0.25 ? dt : 0;
     remoteTarget.x = Math.max(75, Math.min(WORLD.w - 75, remoteTarget.x + remoteTarget.vx * extrapDt));
     remoteTarget.y = Math.max(40, Math.min(WORLD.h - 40, remoteTarget.y + remoteTarget.vy * extrapDt));
 
@@ -1349,7 +1344,7 @@ function updateRemoteSmooth(dt) {
 
   if (myRole !== 1) {
     ballTarget.timeSincePacket += dt;
-    const extrapDt = ballTarget.timeSincePacket < 0.15 ? dt : 0;
+    const extrapDt = ballTarget.timeSincePacket < 0.6 ? dt : 0;
 
     if (ball.owner !== null) {
       const activeOwner = players[ball.owner - 1];
@@ -1376,8 +1371,23 @@ function updateRemoteSmooth(dt) {
     } else if (ballTarget.hasData) {
       ballTarget.x += ballTarget.vx * extrapDt;
       ballTarget.y += ballTarget.vy * extrapDt;
-      ballTarget.z = Math.max(12, ballTarget.z + ballTarget.vz * extrapDt);
+      ballTarget.z += ballTarget.vz * extrapDt;
       ballTarget.vz -= 680 * extrapDt;
+
+      if (ballTarget.z <= 12) {
+        ballTarget.z = 12;
+        if (Math.abs(ballTarget.vz) > 45) {
+          ballTarget.vz = -ballTarget.vz * 0.62;
+          ballTarget.vx *= 0.78;
+          ballTarget.vy *= 0.78;
+        } else {
+          ballTarget.vz = 0;
+          ballTarget.vx *= Math.pow(0.2, extrapDt);
+          ballTarget.vy *= Math.pow(0.2, extrapDt);
+        }
+      }
+      ballTarget.x = Math.max(30, Math.min(WORLD.w - 30, ballTarget.x));
+      ballTarget.y = Math.max(25, Math.min(WORLD.h - 25, ballTarget.y));
 
       if (Math.hypot(ballTarget.x - ball.x, ballTarget.y - ball.y) > 300) {
         ball.x = ballTarget.x;
@@ -1602,7 +1612,7 @@ function update(dt) {
     if (shotFeedback.timer > 0) shotFeedback.timer = Math.max(0, shotFeedback.timer - dt);
 
     if (socket && shouldSendNet) {
-      socket.volatile.emit("worldState", {
+      socket.emit("worldState", {
         ball: {
           x: Math.round(ball.x * 10) / 10,
           y: Math.round(ball.y * 10) / 10,
