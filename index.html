@@ -190,7 +190,7 @@ let isReady = false;
 let gameStarted = false;
 
 let netSendTimer = 0;
-const NET_SEND_INTERVAL = 1 / 30;
+const NET_SEND_INTERVAL = 1 / 24;
 
 const remoteTarget = {
   hasData: false,
@@ -296,7 +296,7 @@ if (!socket) {
     else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
       ball.state = "dribble";
-      ball.stealCooldown = 1.1;
+      ball.stealCooldown = 0.85;
       ballTarget.vx = 0;
       ballTarget.vy = 0;
       ballTarget.vz = 0;
@@ -384,7 +384,7 @@ if (!socket) {
 
     if (ball.owner !== data.ball.owner) {
       ball.owner = data.ball.owner;
-      ball.stealCooldown = 1.0;
+      ball.stealCooldown = 0.85;
       if (ball.owner !== null) {
         ballTarget.vx = 0;
         ballTarget.vy = 0;
@@ -458,7 +458,7 @@ function applyPlayerConfig(pIndex, cfg) {
 }
 
 const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false });
 const scoreVal1 = document.getElementById("scoreVal1");
 const scoreVal2 = document.getElementById("scoreVal2");
 
@@ -743,28 +743,42 @@ function project(wx, wy, wz = 0) {
 
 let last = 0;
 
-function drawQuad(p1, p2, p3, p4, fill, stroke, lineWidth) {
-  ctx.beginPath();
-  ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.lineTo(p3.x, p3.y); ctx.lineTo(p4.x, p4.y);
-  ctx.closePath();
-  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth || 2; ctx.stroke(); }
+function drawQuad(p1, p2, p3, p4, fill, stroke, lineWidth, targetCtx = ctx) {
+  targetCtx.beginPath();
+  targetCtx.moveTo(p1.x, p1.y); targetCtx.lineTo(p2.x, p2.y); targetCtx.lineTo(p3.x, p3.y); targetCtx.lineTo(p4.x, p4.y);
+  targetCtx.closePath();
+  if (fill) { targetCtx.fillStyle = fill; targetCtx.fill(); }
+  if (stroke) { targetCtx.strokeStyle = stroke; targetCtx.lineWidth = lineWidth || 2; targetCtx.stroke(); }
 }
 
-function drawCourtCircle(wx, wy, radius, fill, stroke) {
-  ctx.beginPath();
+function drawCourtCircle(wx, wy, radius, fill, stroke, targetCtx = ctx) {
+  targetCtx.beginPath();
   const steps = 48;
   for (let i = 0; i <= steps; i++) {
     const a = (i / steps) * Math.PI * 2;
     const p = project(wx + Math.cos(a) * radius, wy + Math.sin(a) * radius, 0);
-    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    if (i === 0) targetCtx.moveTo(p.x, p.y); else targetCtx.lineTo(p.x, p.y);
   }
-  ctx.closePath();
-  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
-  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 3; ctx.stroke(); }
+  targetCtx.closePath();
+  if (fill) { targetCtx.fillStyle = fill; targetCtx.fill(); }
+  if (stroke) { targetCtx.strokeStyle = stroke; targetCtx.lineWidth = 3; targetCtx.stroke(); }
+}
+
+let courtCacheCanvas = null;
+function buildCourtCache() {
+  courtCacheCanvas = document.createElement("canvas");
+  courtCacheCanvas.width = canvas.width;
+  courtCacheCanvas.height = canvas.height;
+  const cctx = courtCacheCanvas.getContext("2d", { alpha: false });
+  renderCourtTo(cctx);
 }
 
 function drawCourt() {
+  if (!courtCacheCanvas) buildCourtCache();
+  ctx.drawImage(courtCacheCanvas, 0, 0);
+}
+
+function renderCourtTo(ctx) {
   const bgGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
   bgGrad.addColorStop(0, "#0b1120"); bgGrad.addColorStop(0.4, "#172033"); bgGrad.addColorStop(1, "#090d16");
   ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -788,7 +802,7 @@ function drawCourt() {
 
   const floorGrad = ctx.createLinearGradient(0, cTL.y, 0, cBL.y);
   floorGrad.addColorStop(0, "#a86432"); floorGrad.addColorStop(0.5, "#c97d42"); floorGrad.addColorStop(1, "#d98b4e");
-  drawQuad(cTL, cTR, cBR, cBL, floorGrad, "#3b1d0e", 3);
+  drawQuad(cTL, cTR, cBR, cBL, floorGrad, "#3b1d0e", 3, ctx);
 
   const rows = 18;
   for (let i = 0; i < rows; i++) {
@@ -797,40 +811,40 @@ function drawCourt() {
     drawQuad(
       project(-pad, y1, 0), project(WORLD.w + pad, y1, 0), project(WORLD.w + pad, y2, 0), project(-pad, y2, 0),
       i % 2 === 0 ? "rgba(255, 230, 190, 0.06)" : "rgba(60, 25, 5, 0.05)",
-      "rgba(70, 30, 10, 0.14)", 1
+      "rgba(70, 30, 10, 0.14)", 1, ctx
     );
   }
 
-  drawQuad(project(0, 0, 0), project(WORLD.w, 0, 0), project(WORLD.w, WORLD.h, 0), project(0, WORLD.h, 0), null, "rgba(255, 250, 240, 0.88)", 3.5);
+  drawQuad(project(0, 0, 0), project(WORLD.w, 0, 0), project(WORLD.w, WORLD.h, 0), project(0, WORLD.h, 0), null, "rgba(255, 250, 240, 0.88)", 3.5, ctx);
   
   const midTop = project(WORLD.w * 0.5, 0, 0);
   const midBot = project(WORLD.w * 0.5, WORLD.h, 0);
   ctx.strokeStyle = "rgba(255, 250, 240, 0.88)"; ctx.lineWidth = 3.5;
   ctx.beginPath(); ctx.moveTo(midTop.x, midTop.y); ctx.lineTo(midBot.x, midBot.y); ctx.stroke();
 
-  drawCourtCircle(WORLD.w * 0.5, WORLD.h * 0.5, 95, "rgba(239, 68, 68, 0.18)", "rgba(255, 250, 240, 0.88)");
+  drawCourtCircle(WORLD.w * 0.5, WORLD.h * 0.5, 95, "rgba(239, 68, 68, 0.18)", "rgba(255, 250, 240, 0.88)", ctx);
 
   const keyW = 210, keyH = 220;
   const ky1 = (WORLD.h - keyH) * 0.5, ky2 = (WORLD.h + keyH) * 0.5;
-  drawQuad(project(0, ky1, 0), project(keyW, ky1, 0), project(keyW, ky2, 0), project(0, ky2, 0), "rgba(220, 38, 38, 0.25)", "rgba(255, 250, 240, 0.88)", 3);
-  drawCourtCircle(keyW, WORLD.h * 0.5, keyH * 0.5, null, "rgba(255, 250, 240, 0.88)");
-  drawThreePointArc(HOOPS[0].x, HOOPS[0].y, 315, -Math.PI * 0.44, Math.PI * 0.44);
+  drawQuad(project(0, ky1, 0), project(keyW, ky1, 0), project(keyW, ky2, 0), project(0, ky2, 0), "rgba(220, 38, 38, 0.25)", "rgba(255, 250, 240, 0.88)", 3, ctx);
+  drawCourtCircle(keyW, WORLD.h * 0.5, keyH * 0.5, null, "rgba(255, 250, 240, 0.88)", ctx);
+  drawThreePointArc(HOOPS[0].x, HOOPS[0].y, 315, -Math.PI * 0.44, Math.PI * 0.44, ctx);
 
-  drawQuad(project(WORLD.w - keyW, ky1, 0), project(WORLD.w, ky1, 0), project(WORLD.w, ky2, 0), project(WORLD.w - keyW, ky2, 0), "rgba(220, 38, 38, 0.25)", "rgba(255, 250, 240, 0.88)", 3);
-  drawCourtCircle(WORLD.w - keyW, WORLD.h * 0.5, keyH * 0.5, null, "rgba(255, 250, 240, 0.88)");
-  drawThreePointArc(HOOPS[1].x, HOOPS[1].y, 315, Math.PI * 0.56, Math.PI * 1.44);
+  drawQuad(project(WORLD.w - keyW, ky1, 0), project(WORLD.w, ky1, 0), project(WORLD.w, ky2, 0), project(WORLD.w - keyW, ky2, 0), "rgba(220, 38, 38, 0.25)", "rgba(255, 250, 240, 0.88)", 3, ctx);
+  drawCourtCircle(WORLD.w - keyW, WORLD.h * 0.5, keyH * 0.5, null, "rgba(255, 250, 240, 0.88)", ctx);
+  drawThreePointArc(HOOPS[1].x, HOOPS[1].y, 315, Math.PI * 0.56, Math.PI * 1.44, ctx);
 }
 
-function drawThreePointArc(cx, cy, radius, startA, endA) {
-  ctx.strokeStyle = "rgba(255, 250, 240, 0.85)"; ctx.lineWidth = 3;
-  ctx.beginPath();
+function drawThreePointArc(cx, cy, radius, startA, endA, targetCtx = ctx) {
+  targetCtx.strokeStyle = "rgba(255, 250, 240, 0.85)"; targetCtx.lineWidth = 3;
+  targetCtx.beginPath();
   const steps = 36;
   for (let i = 0; i <= steps; i++) {
     const a = startA + ((endA - startA) * i) / steps;
     const p = project(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, 0);
-    if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+    if (i === 0) targetCtx.moveTo(p.x, p.y); else targetCtx.lineTo(p.x, p.y);
   }
-  ctx.stroke();
+  targetCtx.stroke();
 }
 
 function drawHoopBack(hoop, index) {
@@ -1300,8 +1314,8 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
 }
 
 function updateRemoteSmooth(dt) {
-  const posLerp = 1 - Math.exp(-16 * dt);
-  const angleLerp = 1 - Math.exp(-18 * dt);
+  const posLerp = 1 - Math.exp(-12 * dt);
+  const angleLerp = 1 - Math.exp(-15 * dt);
 
   if ((myRole === 1 || myRole === 2) && remoteTarget.hasData) {
     const remoteP = players[myRole === 1 ? 1 : 0];
@@ -1386,8 +1400,11 @@ function updateRemoteSmooth(dt) {
           ballTarget.vy *= Math.pow(0.2, extrapDt);
         }
       }
-      ballTarget.x = Math.max(30, Math.min(WORLD.w - 30, ballTarget.x));
-      ballTarget.y = Math.max(25, Math.min(WORLD.h - 25, ballTarget.y));
+      if (ballTarget.x < 70) { ballTarget.x = 70; ballTarget.vx = Math.abs(ballTarget.vx) * 0.65; }
+      else if (ballTarget.x > WORLD.w - 70) { ballTarget.x = WORLD.w - 70; ballTarget.vx = -Math.abs(ballTarget.vx) * 0.65; }
+
+      if (ballTarget.y < 38) { ballTarget.y = 38; ballTarget.vy = Math.abs(ballTarget.vy) * 0.65; }
+      else if (ballTarget.y > WORLD.h - 38) { ballTarget.y = WORLD.h - 38; ballTarget.vy = -Math.abs(ballTarget.vy) * 0.65; }
 
       if (Math.hypot(ballTarget.x - ball.x, ballTarget.y - ball.y) > 300) {
         ball.x = ballTarget.x;
@@ -1483,9 +1500,9 @@ function update(dt) {
         const distToBall = Math.hypot(ball.x - defender.x, ball.y - defender.y);
         const strengthDiff = (owner.strength || 5) - (defender.strength || 5);
 
-        if (distToBody < (48 - Math.min(8, strengthDiff * 1.2)) || distToBall < (42 - Math.min(6, strengthDiff * 1.0))) {
+        if (distToBody < (62 - Math.min(8, strengthDiff * 1.2)) || distToBall < (56 - Math.min(6, strengthDiff * 1.0))) {
           ball.owner = defender.id;
-          ball.stealCooldown = 1.1;
+          ball.stealCooldown = 0.85;
           owner.shooting = false;
           owner.isFake = false;
           owner.shotReleased = false;
@@ -1534,12 +1551,13 @@ function update(dt) {
 
       if (ball.state === "flying" && !ball.scoredThisShot) {
         const blocker = players[ball.lastShooter === 1 ? 1 : 0];
-        const isBallRising = ball.vz > 0;
+        const isBlockableFlight = ball.vz > -180;
 
-        if (blocker.z > 12 && isBallRising) {
+        if (blocker.z > 6 && isBlockableFlight) {
+          const armBonus = ((blocker.armLength || 1.0) - 1.0) * 20;
           const distXY = Math.hypot(blocker.x - ball.x, blocker.y - ball.y);
-          const blockerReachZ = blocker.z + 108;
-          if (distXY < 34 && Math.abs(blockerReachZ - ball.z) < 34) {
+          const blockerReachZ = blocker.z + 108 + armBonus;
+          if (distXY < (52 + armBonus) && Math.abs(blockerReachZ - ball.z) < (52 + armBonus)) {
             const pushAngle = Math.atan2(ball.y - blocker.y, ball.x - blocker.x);
             ball.vx = Math.cos(pushAngle) * 210 + (Math.random() - 0.5) * 60;
             ball.vy = Math.sin(pushAngle) * 210 + (Math.random() - 0.5) * 60;
@@ -1594,15 +1612,18 @@ function update(dt) {
         }
       }
 
-      ball.x = Math.max(30, Math.min(WORLD.w - 30, ball.x));
-      ball.y = Math.max(25, Math.min(WORLD.h - 25, ball.y));
+      if (ball.x < 70) { ball.x = 70; ball.vx = Math.abs(ball.vx) * 0.65; }
+      else if (ball.x > WORLD.w - 70) { ball.x = WORLD.w - 70; ball.vx = -Math.abs(ball.vx) * 0.65; }
 
-      if (ball.state === "loose" || ball.z <= 12) {
+      if (ball.y < 38) { ball.y = 38; ball.vy = Math.abs(ball.vy) * 0.65; }
+      else if (ball.y > WORLD.h - 38) { ball.y = WORLD.h - 38; ball.vy = -Math.abs(ball.vy) * 0.65; }
+
+      if (ball.state === "loose" || ball.z <= 18) {
         const d1 = Math.hypot(players[0].x - ball.x, players[0].y - ball.y);
         const d2 = Math.hypot(players[1].x - ball.x, players[1].y - ball.y);
-        if (d1 < 46 && !players[0].shooting && !players[0].isFake && d1 <= d2) {
+        if (d1 < 64 && !players[0].shooting && !players[0].isFake && d1 <= d2) {
           ball.owner = 1; ball.state = "dribble"; ball.stealCooldown = 0.6;
-        } else if (d2 < 46 && !players[1].shooting && !players[1].isFake) {
+        } else if (d2 < 64 && !players[1].shooting && !players[1].isFake) {
           ball.owner = 2; ball.state = "dribble"; ball.stealCooldown = 0.6;
         }
       }
