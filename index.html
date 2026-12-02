@@ -366,11 +366,6 @@ if (!socket) {
         me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + action.nx * action.shove));
         me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + action.ny * action.shove));
         me.pushStunTimer = Math.max(me.pushStunTimer || 0, action.stun || 0.22);
-        me.isBodyUp = true;
-        me.bodyUpTimer = 0.25;
-        bodyUpClash.x = me.x - action.nx * 32;
-        bodyUpClash.y = me.y - action.ny * 32;
-        bodyUpClash.timer = 0.25;
       }
     } else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
@@ -1284,13 +1279,11 @@ function drawPlayer(p) {
 
   const isFadeawayPose = (p.shooting && p.skill === "fadeaway");
   const isBetweenPose = (p.betweenTimer > 0);
-  const isBodyUpPose = (p.isBodyUp || p.bodyUpTimer > 0) && !isDoingShotAction;
-  const lean = isFadeawayPose ? -13 : (isDoingShotAction ? -2 : (isBetweenPose ? 9.5 : (isBodyUpPose ? 11.5 : speedRatio * (running ? 13.5 : 3.5))));
+  const lean = isFadeawayPose ? -13 : (isDoingShotAction ? -2 : (isBetweenPose ? 9.5 : speedRatio * (running ? 13.5 : 3.5)));
   const leanX = screenDirX * lean * s;
   const leanY = screenDirY * lean * s;
 
-  const crouchOffset = isBodyUpPose ? -4.5 : 0;
-  const hipZ = (24 + bounce + crouchOffset) * s * p.legLength;
+  const hipZ = (24 + bounce) * s * p.legLength;
   const legs = [
     { side: -1, sw: swing },
     { side: 1, sw: oppSwing }
@@ -1381,18 +1374,6 @@ function drawPlayer(p) {
 
     rightHandX = rightShoulderX + 2 * screenRightX * s + screenDirX * 6 * s;
     rightHandY = torsoTopY - 28 * s * armScale + screenDirY * 6 * s;
-  } else if (isBodyUpPose) {
-    // 몸싸움 시 팔을 벌려 상대를 버티거나 포스트업하는 자세
-    const hasBall = ball.owner === p.id;
-    leftHandX = leftShoulderX - (12 * armScale) * screenRightX + screenDirX * 12 * s;
-    leftHandY = leftShoulderY + (5 * armScale) * s + screenDirY * 12 * s;
-    if (hasBall && p.dribbleHand === 1) {
-      rightHandX = rightShoulderX + (10 * armScale) * screenRightX + screenDirX * 9 * s;
-      rightHandY = rightShoulderY + ((13 - dribbleBounce * 7) * armScale) * s + screenDirY * 9 * s;
-    } else {
-      rightHandX = rightShoulderX + (12 * armScale) * screenRightX + screenDirX * 12 * s;
-      rightHandY = rightShoulderY + (5 * armScale) * s + screenDirY * 12 * s;
-    }
   } else {
     const hasBall = ball.owner === p.id;
     const leftDribbleWeight = hasBall ? Math.max(0, -p.handBlend) : 0;
@@ -1815,19 +1796,6 @@ function resolveMyCollision(me, other) {
   const dist = Math.hypot(dx, dy);
   const minDist = 72;
 
-  if (dist < minDist + 10 && dist > 0.001 && me.z <= 6 && other.z <= 6) {
-    me.isBodyUp = true;
-    other.isBodyUp = true;
-    me.bodyUpTimer = 0.24;
-    other.bodyUpTimer = 0.24;
-
-    bodyUpClash.x = (me.x + other.x) * 0.5;
-    bodyUpClash.y = (me.y + other.y) * 0.5;
-    bodyUpClash.timer = 0.25;
-  } else {
-    me.isBodyUp = false;
-  }
-
   if (dist < minDist && dist > 0.001 && me.z <= 6 && other.z <= 6) {
     const overlap = (minDist - dist);
     const nx = dx / dist;
@@ -2216,17 +2184,6 @@ function update(dt) {
 
 function render() {
   drawCourt();
-  if (bodyUpClash.timer > 0) {
-    const cp = project(bodyUpClash.x, bodyUpClash.y, 0);
-    const alpha = Math.min(0.75, bodyUpClash.timer * 4.2);
-    ctx.save();
-    ctx.strokeStyle = `rgba(251, 191, 36, ${alpha})`;
-    ctx.lineWidth = 3 * cp.scale;
-    ctx.beginPath();
-    ctx.ellipse(cp.x, cp.y, 38 * cp.scale, 19 * cp.scale, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
   drawHoopBack(HOOPS[0], 0);
   drawHoopBack(HOOPS[1], 1);
 
