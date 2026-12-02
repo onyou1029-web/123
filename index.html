@@ -361,11 +361,10 @@ if (!socket) {
     } else if (action.type === "bodyPush") {
       const me = players[myRole - 1];
       if (me && me.z <= 8) {
-        me.vx += action.nx * action.force;
-        me.vy += action.ny * action.force;
+        me.pushVx = (me.pushVx || 0) + action.nx * action.force;
+        me.pushVy = (me.pushVy || 0) + action.ny * action.force;
         me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + action.nx * action.shove));
         me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + action.ny * action.shove));
-        me.pushStunTimer = Math.max(me.pushStunTimer || 0, action.stun || 0.22);
       }
     } else if (action.type === "syncSteal" && myRole !== 1) {
       ball.owner = action.newOwner;
@@ -630,7 +629,7 @@ const players = [
     vx: 0, vy: 0, vz: 0, walkSpeed: 225, runSpeed: 410, angle: 0,
     phase: 0, dribblePhase: 0, scaleMult: 1.7, dribbleHand: 1, handBlend: 1,
     shooting: false, blocking: false, shotCharge: 0, shotReleased: false, shotReleaseTimer: 0,
-    isFake: false, isRunningRemote: false, isBodyUp: false, bodyUpTimer: 0,
+    isFake: false, isRunningRemote: false, pushVx: 0, pushVy: 0,
     betweenTimer: 0, skill: "between", strength: 5,
     armLength: 1.0, legLength: 1.0, torsoLength: 1.0,
     stamina: 100, maxStamina: 100, isExhausted: false,
@@ -645,7 +644,7 @@ const players = [
     vx: 0, vy: 0, vz: 0, walkSpeed: 225, runSpeed: 410, angle: Math.PI,
     phase: 0, dribblePhase: 0, scaleMult: 1.7, dribbleHand: -1, handBlend: -1,
     shooting: false, blocking: false, shotCharge: 0, shotReleased: false, shotReleaseTimer: 0,
-    isFake: false, isRunningRemote: false, isBodyUp: false, bodyUpTimer: 0,
+    isFake: false, isRunningRemote: false, pushVx: 0, pushVy: 0,
     betweenTimer: 0, skill: "fadeaway", strength: 5,
     armLength: 1.0, legLength: 1.0, torsoLength: 1.0,
     stamina: 100, maxStamina: 100, isExhausted: false,
@@ -667,7 +666,6 @@ const ball = {
 let scores = { 1: 0, 2: 0 };
 let shotFeedback = { text: "", color: "#fde047", timer: 0 };
 let netSway = [0, 0];
-let bodyUpClash = { x: 0, y: 0, timer: 0 };
 
 function toggleDribbleHand(p, fromRemote = false) {
   if (ball.owner !== p.id || p.shooting || p.isFake) return;
@@ -1278,8 +1276,7 @@ function drawPlayer(p) {
   const screenRightY = dirX * proj.scale * 0.58;
 
   const isFadeawayPose = (p.shooting && p.skill === "fadeaway");
-  const isBetweenPose = (p.betweenTimer > 0);
-  const lean = isFadeawayPose ? -13 : (isDoingShotAction ? -2 : (isBetweenPose ? 9.5 : speedRatio * (running ? 13.5 : 3.5)));
+  const lean = isFadeawayPose ? -13 : (isDoingShotAction ? -2 : speedRatio * (running ? 13.5 : 3.5));
   const leanX = screenDirX * lean * s;
   const leanY = screenDirY * lean * s;
 
@@ -1376,27 +1373,21 @@ function drawPlayer(p) {
     rightHandY = torsoTopY - 28 * s * armScale + screenDirY * 6 * s;
   } else {
     const hasBall = ball.owner === p.id;
-    const leftDribbleWeight = hasBall ? Math.max(0, -p.handBlend) : 0;
-    const rightDribbleWeight = hasBall ? Math.max(0, p.handBlend) : 0;
+    if (hasBall && p.dribbleHand === -1) {
+      leftHandX = leftShoulderX - (10 * armScale) * screenRightX * s + screenDirX * 9 * s;
+      leftHandY = leftShoulderY + ((13 - dribbleBounce * 7) * armScale) * s + screenDirY * 9 * s;
+    } else {
+      leftHandX = leftShoulderX - (10 * armScale) * screenRightX * s + oppSwing * stride * 0.85 * screenDirX * s;
+      leftHandY = leftShoulderY + (13 * armScale) * s + oppSwing * stride * 0.85 * screenDirY * s;
+    }
 
-    const armSpread = (running ? 11.5 : 9.5) * armScale;
-    const armSwingAmp = running ? 1.05 : 0.75;
-
-    const leftSwingX = leftShoulderX - armSpread * screenRightX + oppSwing * stride * armSwingAmp * screenDirX * s;
-    const leftSwingY = leftShoulderY + (13 * armScale) * s + oppSwing * stride * armSwingAmp * screenDirY * s;
-    const leftDribX = leftShoulderX - (10 * armScale) * screenRightX + screenDirX * 9 * s;
-    const leftDribY = leftShoulderY + ((13 - dribbleBounce * 7) * armScale) * s + screenDirY * 9 * s;
-
-    leftHandX = leftSwingX + (leftDribX - leftSwingX) * leftDribbleWeight;
-    leftHandY = leftSwingY + (leftDribY - leftSwingY) * leftDribbleWeight;
-
-    const rightSwingX = rightShoulderX + armSpread * screenRightX + swing * stride * armSwingAmp * screenDirX * s;
-    const rightSwingY = rightShoulderY + (13 * armScale) * s + swing * stride * armSwingAmp * screenDirY * s;
-    const rightDribX = rightShoulderX + (10 * armScale) * screenRightX + screenDirX * 9 * s;
-    const rightDribY = rightShoulderY + ((13 - dribbleBounce * 7) * armScale) * s + screenDirY * 9 * s;
-
-    rightHandX = rightSwingX + (rightDribX - rightSwingX) * rightDribbleWeight;
-    rightHandY = rightSwingY + (rightDribY - rightSwingY) * rightDribbleWeight;
+    if (hasBall && p.dribbleHand === 1) {
+      rightHandX = rightShoulderX + (10 * armScale) * screenRightX * s + screenDirX * 9 * s;
+      rightHandY = rightShoulderY + ((13 - dribbleBounce * 7) * armScale) * s + screenDirY * 9 * s;
+    } else {
+      rightHandX = rightShoulderX + (10 * armScale) * screenRightX * s + swing * stride * 0.85 * screenDirX * s;
+      rightHandY = rightShoulderY + (13 * armScale) * s + swing * stride * 0.85 * screenDirY * s;
+    }
   }
 
   const arms = [
@@ -1536,16 +1527,19 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
 
   const targetVX = dx * speed;
   const targetVY = dy * speed;
-  if (p.pushStunTimer > 0) p.pushStunTimer = Math.max(0, p.pushStunTimer - dt);
   const isFadeawayAir = (p.shooting && p.skill === "fadeaway");
-  const isPushedBack = (p.pushStunTimer > 0);
-  const rate = isFadeawayAir ? 1.8 : (isPushedBack ? 2.2 : ((p.shooting || p.isFake) ? 6 : (inputLen ? 12 : 7.5)));
+  const rate = isFadeawayAir ? 1.8 : ((p.shooting || p.isFake) ? 6 : (inputLen ? 12 : 7.5));
   const blend = 1 - Math.exp(-rate * dt);
 
   p.vx += (targetVX - p.vx) * blend;
   p.vy += (targetVY - p.vy) * blend;
-  p.x += p.vx * dt;
-  p.y += p.vy * dt;
+
+  const pushDecay = Math.exp(-10 * dt);
+  p.pushVx = (p.pushVx || 0) * pushDecay;
+  p.pushVy = (p.pushVy || 0) * pushDecay;
+
+  p.x += (p.vx + p.pushVx) * dt;
+  p.y += (p.vy + p.pushVy) * dt;
 
   if (p.z > 0 || p.vz > 0) {
     p.z += p.vz * dt;
@@ -1819,11 +1813,10 @@ function resolveMyCollision(me, other) {
       me.vy -= ny * meTowardOther * (0.4 + myYield * 0.5);
     }
 
-    // 내 쪽으로 밀려나는 넉백
+    // 내 쪽으로 밀려나는 넉백 (시선/자세 변화 없이 위치만 밀림)
     const myKnockback = (160 + Math.max(0, -strengthAdv) * 55 + otherTowardMe * 0.65) * myYield;
-    me.vx -= nx * myKnockback * 0.55;
-    me.vy -= ny * myKnockback * 0.55;
-    me.pushStunTimer = Math.max(me.pushStunTimer || 0, 0.14 * myYield);
+    me.pushVx = (me.pushVx || 0) - nx * myKnockback * 0.55;
+    me.pushVy = (me.pushVy || 0) - ny * myKnockback * 0.55;
 
     const myPushDist = overlap * (0.55 + myYield * 0.85);
     me.x = Math.max(75, Math.min(WORLD.w - 75, me.x - nx * myPushDist));
@@ -1866,8 +1859,6 @@ function update(dt) {
   if (localScorePreviewTimer > 0) localScorePreviewTimer = Math.max(0, localScorePreviewTimer - dt);
   if (bodyPushCooldown > 0) bodyPushCooldown = Math.max(0, bodyPushCooldown - dt);
   if (remotePushIgnoreTimer > 0) remotePushIgnoreTimer = Math.max(0, remotePushIgnoreTimer - dt);
-  if (bodyUpClash.timer > 0) bodyUpClash.timer = Math.max(0, bodyUpClash.timer - dt);
-  for (let i = 0; i < players.length; i++) { if (players[i].bodyUpTimer > 0) players[i].bodyUpTimer = Math.max(0, players[i].bodyUpTimer - dt); else players[i].isBodyUp = false; }
   if (ball.stealCooldown > 0) ball.stealCooldown = Math.max(0, ball.stealCooldown - dt);
 
   updateRemoteSmooth(dt);
