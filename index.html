@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -365,7 +365,7 @@ if (!socket) {
         const targetPush = Math.max(curDot, action.force);
         me.pushVx = action.nx * targetPush;
         me.pushVy = action.ny * targetPush;
-        me.pushedTimer = 0.22;
+        me.pushedTimer = 0.17;
         me.x = Math.max(75, Math.min(WORLD.w - 75, me.x + action.nx * action.shove));
         me.y = Math.max(40, Math.min(WORLD.h - 40, me.y + action.ny * action.shove));
         netSendTimer = NET_SEND_INTERVAL;
@@ -1539,7 +1539,7 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
   p.vy += (targetVY - p.vy) * blend;
 
   if (p.pushedTimer > 0) p.pushedTimer = Math.max(0, p.pushedTimer - dt);
-  const pushDecay = Math.exp(-6.5 * dt);
+  const pushDecay = Math.exp(-7.8 * dt);
   p.pushVx = (p.pushVx || 0) * pushDecay;
   p.pushVy = (p.pushVy || 0) * pushDecay;
 
@@ -1552,8 +1552,8 @@ function updateSinglePlayer(p, dx, dy, isRunning, dt) {
     const pny = p.pushVy / pushMag;
     const againstPush = moveVx * pnx + moveVy * pny;
     if (againstPush < 0) {
-      moveVx -= pnx * againstPush * 0.85;
-      moveVy -= pny * againstPush * 0.85;
+      moveVx -= pnx * againstPush * 0.68;
+      moveVy -= pny * againstPush * 0.68;
     }
   }
 
@@ -1845,7 +1845,7 @@ function resolveMyCollision(me, other) {
     }
 
     // 내 쪽으로 밀려나는 넉백 (시선/자세 변화 없이 위치만 밀림)
-    const myKnockback = (190 + Math.max(0, -strengthAdv) * 65 + otherTowardMe * 0.75) * myYield;
+    const myKnockback = (165 + Math.max(0, -strengthAdv) * 55 + otherTowardMe * 0.65) * myYield;
     const curMyDot = (me.pushVx || 0) * (-nx) + (me.pushVy || 0) * (-ny);
     const nextMyKnock = Math.max(curMyDot, myKnockback * 0.75);
     me.pushVx = -nx * nextMyKnock;
@@ -1861,8 +1861,8 @@ function resolveMyCollision(me, other) {
       bodyPushCooldown = 0.065;
       remotePushIgnoreTimer = 0.26;
 
-      const shoveForce = (340 + Math.max(0, strengthAdv) * 85 + meTowardOther * 1.05) * oppYield;
-      const shovePx = Math.max(overlap * 0.85, (18 + Math.max(0, strengthAdv) * 5.5 + (meTowardOther / 350) * 20) * oppYield);
+      const shoveForce = (285 + Math.max(0, strengthAdv) * 72 + meTowardOther * 0.90) * oppYield;
+      const shovePx = Math.max(overlap * 0.75, (14 + Math.max(0, strengthAdv) * 4.5 + (meTowardOther / 350) * 16) * oppYield);
 
       // 내 화면에서 상대 즉시 밀어내기 (원래 위치로 되돌아오지 않도록 remoteTarget도 고정)
       other.x = Math.max(75, Math.min(WORLD.w - 75, other.x + nx * shovePx));
