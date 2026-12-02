@@ -193,6 +193,8 @@ let netSendTimer = 0;
 const NET_SEND_INTERVAL = 1 / 40;
 let localOwnerGraceTimer = 0;
 let localShotGraceTimer = 0;
+let localShotCounter = 0;
+let activeShotId = 0;
 
 const remoteTarget = {
   hasData: false,
@@ -345,33 +347,32 @@ if (!socket) {
       ball.owner = null;
       ball.lastShooter = action.shooter;
       ball.state = "flying";
+      ball.scoredThisShot = false;
+      ball.wasBlocked = false;
+      ball.isPerfectShot = !!action.isPerfectShot;
+      ball.targetHoop = getTargetHoop(players[action.shooter - 1]);
+      if (typeof action.shotId === "number") activeShotId = action.shotId;
+
       if (action.shooter === myRole) {
-        // 1P가 발사를 확정했더라도 1-RTT 과거 worldState 패킷이 공 높이를 끌어내리지 않도록 localShotGraceTimer를 유지함
+        // 내가 쏜 슛은 이미 로컬에서 동일한 초기 속도로 날아가고 있으므로 좌표를 되돌리지 않음
         localOwnerGraceTimer = 0;
-        ballTarget.hasData = true;
-        ballTarget.x = ball.x;
-        ballTarget.y = ball.y;
-        ballTarget.z = ball.z;
-        ballTarget.vx = ball.vx;
-        ballTarget.vy = ball.vy;
-        ballTarget.vz = ball.vz;
-        ballTarget.timeSincePacket = 0;
       } else {
+        // 상대(1P)가 쏜 슛은 정확한 발사 위치/속도로 설정 후 로컬에서 끊김 없이 물리 비행
         ball.x = action.x;
         ball.y = action.y;
         ball.z = action.z;
         ball.vx = action.vx;
         ball.vy = action.vy;
         ball.vz = action.vz;
-        ballTarget.hasData = true;
-        ballTarget.x = action.x;
-        ballTarget.y = action.y;
-        ballTarget.z = action.z;
-        ballTarget.vx = action.vx;
-        ballTarget.vy = action.vy;
-        ballTarget.vz = action.vz;
-        ballTarget.timeSincePacket = 0;
       }
+      ballTarget.hasData = true;
+      ballTarget.x = ball.x;
+      ballTarget.y = ball.y;
+      ballTarget.z = ball.z;
+      ballTarget.vx = ball.vx;
+      ballTarget.vy = ball.vy;
+      ballTarget.vz = ball.vz;
+      ballTarget.timeSincePacket = 0;
     }
   });
 
@@ -416,20 +417,37 @@ if (!socket) {
   socket.on("remoteWorldState", (data) => {
     if (myRole === 1) return;
 
-    // 2P 로컬 슛 비행 중에는 1-RTT 지연된 worldState 패킷이 공 높이를 끌어내리지 않도록 차단
-    // 단, 블락(state === "loose")이나 득점 후 리바운드 소유 발생 시에는 즉시 동기화 해제
-    const shotInterruptedByHost = (
-      localShotGraceTimer > 0 &&
-      localShotGraceTimer < 0.72 &&
-      (data.ball.state === "loose" || (data.ball.owner !== null && data.ball.owner !== myRole))
+    const packetShotId = data.ball.shotId || 0;
+    const isStalePacketFromBeforeMyShot = (localShotGraceTimer > 0 && packetShotId < activeShotId);
+
+    // 슛이 공중 비행 중(ball.state === "flying")일 때는 지연된 worldState 좌표로 덮어쓰지 않아 공중 끊김을 원천 차단!
+    // 단, 블락당했거나(wasBlocked), 누군가 리바운드를 잡았거나(owner !== null), 림 판정이 끝난 루즈볼(state === "loose" && packetShotId >= activeShotId)일 때만 서버 상태로 전환
+    const hostEndedFlight = (
+      !isStalePacketFromBeforeMyShot &&
+      (
+        data.ball.wasBlocked ||
+        data.ball.owner !== null ||
+        (data.ball.state === "loose" && (ball.scoredThisShot || ball.z <= 125 || localShotGraceTimer <= 0))
+      )
     );
-    if (shotInterruptedByHost) {
+
+    if (hostEndedFlight) {
       localShotGraceTimer = 0;
+      if (data.ball.wasBlocked && !ball.wasBlocked) {
+        ball.wasBlocked = true;
+        ball.state = "loose";
+        ball.x = data.ball.x;
+        ball.y = data.ball.y;
+        ball.z = data.ball.z;
+        ball.vx = data.ball.vx || 0;
+        ball.vy = data.ball.vy || 0;
+        ball.vz = data.ball.vz || 0;
+      }
     }
 
-    const ignoreBallPacket = (localShotGraceTimer > 0);
+    const isSmoothLocalFlight = (ball.state === "flying" && !hostEndedFlight) || (localShotGraceTimer > 0);
 
-    if (!ignoreBallPacket) {
+    if (!isSmoothLocalFlight) {
       if (!ballTarget.hasData) {
         ball.x = data.ball.x;
         ball.y = data.ball.y;
@@ -444,28 +462,28 @@ if (!socket) {
       ballTarget.vy = data.ball.vy || 0;
       ballTarget.vz = data.ball.vz || 0;
       ballTarget.timeSincePacket = 0;
-    }
 
-    if (localOwnerGraceTimer <= 0 && localShotGraceTimer <= 0) {
-      if (ball.owner !== data.ball.owner) {
-        ball.owner = data.ball.owner;
-        ball.stealCooldown = 0.85;
-        if (ball.owner !== null) {
-          ballTarget.vx = 0;
-          ballTarget.vy = 0;
-          ballTarget.vz = 0;
+      if (localOwnerGraceTimer <= 0) {
+        if (ball.owner !== data.ball.owner) {
+          ball.owner = data.ball.owner;
+          ball.stealCooldown = 0.85;
+          if (ball.owner !== null) {
+            ballTarget.vx = 0;
+            ballTarget.vy = 0;
+            ballTarget.vz = 0;
+          }
         }
+        ball.state = data.ball.state;
+      } else if (data.ball.owner === myRole) {
+        localOwnerGraceTimer = 0;
       }
-      ball.state = data.ball.state;
-    } else if (data.ball.owner === myRole && localShotGraceTimer <= 0) {
-      localOwnerGraceTimer = 0;
     }
 
     scores = data.scores;
     scoreVal1.textContent = scores[1];
     scoreVal2.textContent = scores[2];
 
-    if (data.shotFeedback && data.shotFeedback.timer > 0 && localShotGraceTimer <= 0) {
+    if (data.shotFeedback && data.shotFeedback.timer > 0 && !isStalePacketFromBeforeMyShot) {
       shotFeedback = data.shotFeedback;
     }
     netSway = data.netSway;
@@ -592,7 +610,7 @@ const ball = {
   x: WORLD.w * 0.35, y: WORLD.h * 0.55, z: 20,
   vx: 0, vy: 0, vz: 0, owner: 1, lastShooter: 1,
   stealCooldown: 0, state: "dribble", scoredThisShot: false, targetHoop: null,
-  isPerfectShot: false
+  isPerfectShot: false, wasBlocked: false
 };
 
 let scores = { 1: 0, 2: 0 };
@@ -683,6 +701,7 @@ function endShotFake(p, fromRemote = false) {
 
 function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   let hasRemoteAim = false;
+  let hasRemoteKinematics = false;
   if (remoteData !== null) {
     if (typeof remoteData === "number") {
       p.shotCharge = remoteData;
@@ -694,6 +713,12 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
       if (typeof remoteData.angle === "number") p.angle = remoteData.angle;
       if (typeof remoteData.aimX === "number" && typeof remoteData.aimY === "number") {
         hasRemoteAim = true;
+      }
+      if (typeof remoteData.ballX === "number" && typeof remoteData.vx === "number") {
+        hasRemoteKinematics = true;
+      }
+      if (typeof remoteData.shotId === "number") {
+        activeShotId = remoteData.shotId;
       }
     }
   }
@@ -728,10 +753,16 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     return;
   }
 
+  localShotCounter += 1;
+  if (!fromRemote) {
+    activeShotId = myRole * 100000 + localShotCounter;
+  }
+
   ball.owner = null;
   ball.lastShooter = p.id;
+  ball.wasBlocked = false;
   if (isLocalShooter2P) {
-    localShotGraceTimer = 0.90;
+    localShotGraceTimer = 1.45;
     localOwnerGraceTimer = 0.35;
   }
 
@@ -768,6 +799,7 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     if (!fromRemote && p.id === myRole && socket) {
       socket.emit("playerAction", {
         type: "releaseShot",
+        shotId: activeShotId,
         shotCharge: p.shotCharge,
         x: p.x, y: p.y, z: p.z,
         angle: p.angle
@@ -818,26 +850,40 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
     shotFeedback = { text: tag + (err < 0 ? "TOO EARLY!" : "TOO LATE!"), color: "#f87171", timer: 1.2 };
   }
 
-  const dist = Math.hypot(aimX - ball.x, aimY - ball.y);
-  const gravity = 680;
-
-  // 림 정중앙(hoop.z)을 정확히 통과하도록 비행 시간과 목표 Z 설정
-  const adjFlightTime = Math.max(0.72, Math.min(1.32, 0.62 + dist / 700));
-  const targetZAtCenter = hoop.z;
-  ball.vx = (aimX - ball.x) / adjFlightTime;
-  ball.vy = (aimY - ball.y) / adjFlightTime;
-  ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * adjFlightTime * adjFlightTime) / adjFlightTime;
+  if (hasRemoteKinematics) {
+    ball.x = remoteData.ballX;
+    ball.y = remoteData.ballY;
+    ball.z = remoteData.ballZ;
+    ball.vx = remoteData.vx;
+    ball.vy = remoteData.vy;
+    ball.vz = remoteData.vz;
+  } else {
+    const dist = Math.hypot(aimX - ball.x, aimY - ball.y);
+    const gravity = 680;
+    const adjFlightTime = Math.max(0.72, Math.min(1.32, 0.62 + dist / 700));
+    const targetZAtCenter = hoop.z;
+    ball.vx = (aimX - ball.x) / adjFlightTime;
+    ball.vy = (aimY - ball.y) / adjFlightTime;
+    ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * adjFlightTime * adjFlightTime) / adjFlightTime;
+  }
   ball.currentShotPoints = pointsVal;
 
   if (!fromRemote && p.id === myRole && socket) {
     socket.emit("playerAction", {
       type: "releaseShot",
+      shotId: activeShotId,
       shotCharge: p.shotCharge,
       x: p.x, y: p.y, z: p.z,
       angle: p.angle,
       aimX: aimX,
       aimY: aimY,
-      isPerfectShot: ball.isPerfectShot
+      isPerfectShot: ball.isPerfectShot,
+      ballX: ball.x,
+      ballY: ball.y,
+      ballZ: ball.z,
+      vx: ball.vx,
+      vy: ball.vy,
+      vz: ball.vz
     });
   }
 
@@ -855,7 +901,9 @@ function releaseJumpShot(p, fromRemote = false, remoteData = null) {
   if (myRole === 1 && socket) {
     socket.emit("playerAction", {
       type: "syncShotLaunch",
+      shotId: activeShotId,
       shooter: p.id,
+      isPerfectShot: ball.isPerfectShot,
       x: ball.x, y: ball.y, z: ball.z,
       vx: ball.vx, vy: ball.vy, vz: ball.vz
     });
@@ -1572,13 +1620,49 @@ function updateRemoteSmooth(dt) {
       if (ballTarget.y < 38) { ballTarget.y = 38; ballTarget.vy = Math.abs(ballTarget.vy) * 0.65; }
       else if (ballTarget.y > WORLD.h - 38) { ballTarget.y = WORLD.h - 38; ballTarget.vy = -Math.abs(ballTarget.vy) * 0.65; }
 
-      if (localShotGraceTimer > 0) {
-        // 2P 로컬 예측 비행 중에는 1P와 완전히 동일한 물리 적분으로 즉시 비행
+      if (ball.state === "flying" || localShotGraceTimer > 0) {
+        // 공중 비행 중에는 1P와 완전히 동일한 물리 적분으로 끊김 없이 포물선 비행
+        const prevX = ball.x;
+        const prevY = ball.y;
+        const prevZ = ball.z;
+
         ball.x += ball.vx * dt;
         ball.y += ball.vy * dt;
         ball.vz -= 680 * dt * 0.5;
         ball.z += ball.vz * dt;
         ball.vz -= 680 * dt * 0.5;
+
+        const targetH = ball.targetHoop || getTargetHoop(players[(ball.lastShooter || 1) - 1]);
+        if (!ball.scoredThisShot && targetH && prevZ >= targetH.z && ball.z < targetH.z) {
+          const tCross = (prevZ - targetH.z) / Math.max(0.001, prevZ - ball.z);
+          const crossX = prevX + (ball.x - prevX) * tCross;
+          const crossY = prevY + (ball.y - prevY) * tCross;
+          const distAtCross = Math.hypot(crossX - targetH.x, crossY - targetH.y);
+          const rimAcceptRadius = ball.isPerfectShot ? 30 : 24;
+          if (distAtCross < rimAcceptRadius) {
+            ball.scoredThisShot = true;
+            ball.x = targetH.x;
+            ball.y = targetH.y;
+            ball.vx *= 0.12;
+            ball.vy *= 0.12;
+          }
+        }
+
+        if (ball.z <= 12) {
+          ball.z = 12;
+          ball.state = "loose";
+          localShotGraceTimer = 0;
+          if (Math.abs(ball.vz) > 45) {
+            ball.vz = -ball.vz * 0.62;
+            ball.vx *= 0.78;
+            ball.vy *= 0.78;
+          } else {
+            ball.vz = 0;
+            ball.vx = 0;
+            ball.vy = 0;
+          }
+        }
+
         ballTarget.x = ball.x;
         ballTarget.y = ball.y;
         ballTarget.z = ball.z;
@@ -1784,6 +1868,7 @@ function update(dt) {
             ball.vy = Math.sin(pushAngle) * 210 + (Math.random() - 0.5) * 60;
             ball.vz = 140;
             ball.state = "loose";
+            ball.wasBlocked = true;
             ball.isPerfectShot = false;
             shotFeedback = { text: blocker.id + "P BLOCKED! 🖐️🔥", color: "#f43f5e", timer: 1.4 };
           }
@@ -1877,7 +1962,7 @@ function update(dt) {
     if (shotFeedback.timer > 0) shotFeedback.timer = Math.max(0, shotFeedback.timer - dt);
 
     if (socket && shouldSendNet) {
-      socket.emit("worldState", {
+      socket.volatile.emit("worldState", {
         ball: {
           x: Math.round(ball.x * 10) / 10,
           y: Math.round(ball.y * 10) / 10,
@@ -1886,7 +1971,9 @@ function update(dt) {
           vy: Math.round(ball.vy),
           vz: Math.round(ball.vz),
           owner: ball.owner,
-          state: ball.state
+          state: ball.state,
+          shotId: activeShotId,
+          wasBlocked: !!ball.wasBlocked
         },
         scores: scores,
         shotFeedback: shotFeedback,
