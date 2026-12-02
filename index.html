@@ -693,11 +693,12 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   const flightTime = Math.max(0.58, Math.min(1.28, 0.52 + dist / 720));
   const gravity = 680;
 
-  // 림 정중앙을 통과할 때 정확히 hoop.z 높이에 도달하도록 궤적 보정 (오일러 오차 및 백보드 충돌 방지)
-  const targetZAtCenter = hoop.z - 2;
-  ball.vx = (aimX - ball.x) / flightTime;
-  ball.vy = (aimY - ball.y) / flightTime;
-  ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * flightTime * flightTime) / flightTime;
+  // 림 정중앙을 위에서 아래로 넉넉히 통과하도록 비행 시간과 목표 Z를 높게 설정 (앞림 걸림 방지)
+  const adjFlightTime = Math.max(0.76, Math.min(1.38, 0.68 + dist / 680));
+  const targetZAtCenter = hoop.z + 4;
+  ball.vx = (aimX - ball.x) / adjFlightTime;
+  ball.vy = (aimY - ball.y) / adjFlightTime;
+  ball.vz = (targetZAtCenter - ball.z + 0.5 * gravity * adjFlightTime * adjFlightTime) / adjFlightTime;
   ball.currentShotPoints = pointsVal;
 
   if (socket) {
@@ -1439,22 +1440,24 @@ function resolveMyCollision(me, other) {
   const dist = Math.hypot(dx, dy);
   const minDist = 65;
 
-  if (dist < minDist && dist > 0 && me.z === 0 && other.z === 0) {
+  if (dist < minDist && dist > 0.001 && me.z === 0 && other.z === 0) {
     const overlap = (minDist - dist);
     const nx = dx / dist;
     const ny = dy / dist;
 
     const sMe = me.strength || 5;
     const sOther = other.strength || 5;
-    const diff = (sMe - sOther) / 10;
-    const myRatio = Math.max(0.15, Math.min(0.85, 0.5 - diff * 0.6));
+    const diff = Math.max(-1, Math.min(1, (sMe - sOther) / 10));
+    const myRatio = Math.max(0.15, Math.min(0.85, 0.5 - diff * 0.35));
 
-    const pushForce = 55 * Math.max(0, sOther - sMe);
-    me.vx -= nx * pushForce * 0.4;
-    me.vy -= ny * pushForce * 0.4;
+    const pushForce = Math.min(120, 35 * Math.max(0, sOther - sMe));
+    me.vx -= nx * pushForce * 0.25;
+    me.vy -= ny * pushForce * 0.25;
 
-    me.x -= nx * overlap * myRatio * 1.4;
-    me.y -= ny * overlap * myRatio * 1.4;
+    // 겹침 이상으로 과도하게 튕겨 나가거나 반대편으로 통과(자리 바뀜)하지 않도록 제한
+    const pushDist = Math.min(overlap * 0.85, overlap * myRatio);
+    me.x -= nx * pushDist;
+    me.y -= ny * pushDist;
   }
 }
 
@@ -1604,7 +1607,7 @@ function update(dt) {
         }
 
         const distAtCross = Math.hypot(crossX - h.x, crossY - h.y);
-        const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 20 : 16.5;
+        const rimAcceptRadius = (ball.isPerfectShot && h === targetH) ? 26 : 19.5;
 
         if (crossedRimPlane && distAtCross < rimAcceptRadius) {
           ball.scoredThisShot = true;
@@ -1616,15 +1619,15 @@ function update(dt) {
             netSway[i] = 1.0;
             ball.x = h.x;
             ball.y = h.y;
-            ball.vx *= 0.15; ball.vy *= 0.15;
+            ball.vx *= 0.12; ball.vy *= 0.12;
             shotFeedback = { text: ball.lastShooter + `P SWISH! +${pts} PTS 🏀`, color: "#38bdf8", timer: 1.5 };
           } else {
             ball.vx *= -0.8; ball.vy *= -0.8; ball.vz = 150;
             shotFeedback = { text: "WRONG HOOP! ❌", color: "#f87171", timer: 1.2 };
           }
-        } else if (!ball.scoredThisShot && !(ball.isPerfectShot && h === targetH)) {
+        } else if (!ball.scoredThisShot && !(ball.isPerfectShot && h === targetH) && ball.vz < 0) {
           const distToHoop = Math.hypot(ball.x - h.x, ball.y - h.y);
-          if (Math.abs(ball.z - h.z) < 9 && distToHoop >= rimAcceptRadius && distToHoop < 22) {
+          if (Math.abs(ball.z - h.z) < 8 && distToHoop >= rimAcceptRadius && distToHoop < 23) {
             const nx = (ball.x - h.x) / distToHoop;
             const ny = (ball.y - h.y) / distToHoop;
             ball.vx = nx * 130 + (Math.random() - 0.5) * 40;
