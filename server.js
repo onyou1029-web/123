@@ -16,7 +16,6 @@ const io = new Server(server, {
     origin: "*",
     methods: ["GET", "POST"]
   },
-  // 무료 서버 지연 시 연결이 끊겼다 재연결되며 역할이 바뀌는 현상 방지
   pingTimeout: 20000,
   pingInterval: 10000
 });
