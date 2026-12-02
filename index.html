@@ -349,15 +349,60 @@ if (!socket) {
     ballTarget.vz = data.ball.vz || 0;
     ballTarget.timeSincePacket = 0;
 
-    ball.owner = data.ball.owner;
+    if (ball.owner !== data.ball.owner) {
+      ball.owner = data.ball.owner;
+      ball.stealCooldown = 1.0;
+      // 소유권이 바뀌면 기존 비행 예측 데이터 초기화
+      if (ball.owner !== null) {
+        ballTarget.vx = 0;
+        ballTarget.vy = 0;
+        ballTarget.vz = 0;
+      }
+    }
     ball.state = data.ball.state;
 
     scores = data.scores;
     scoreVal1.textContent = scores[1];
     scoreVal2.textContent = scores[2];
 
-    shotFeedback = data.shotFeedback;
+    if (data.shotFeedback && data.shotFeedback.timer > 0) {
+      shotFeedback = data.shotFeedback;
+    }
     netSway = data.netSway;
+  });
+
+  // 1P가 스틸이나 슛 발사를 확정했을 때 즉시 반영 (지연/유실 방지)
+  socket.on("remotePlayerAction", (action) => {
+    if (action.type === "syncSteal" && myRole !== 1) {
+      ball.owner = action.newOwner;
+      ball.state = "dribble";
+      ball.stealCooldown = 1.1;
+      const victim = players[(action.newOwner === 1 ? 2 : 1) - 1];
+      if (victim) {
+        victim.shooting = false;
+        victim.isFake = false;
+        victim.shotReleased = false;
+      }
+      shotFeedback = { text: action.newOwner + "P STEAL! ⚡", color: "#fbbf24", timer: 1.0 };
+    } else if (action.type === "syncShotLaunch" && myRole !== 1) {
+      ball.owner = null;
+      ball.lastShooter = action.shooter;
+      ball.state = "flying";
+      ball.x = action.x;
+      ball.y = action.y;
+      ball.z = action.z;
+      ball.vx = action.vx;
+      ball.vy = action.vy;
+      ball.vz = action.vz;
+      ballTarget.hasData = true;
+      ballTarget.x = action.x;
+      ballTarget.y = action.y;
+      ballTarget.z = action.z;
+      ballTarget.vx = action.vx;
+      ballTarget.vy = action.vy;
+      ballTarget.vz = action.vz;
+      ballTarget.timeSincePacket = 0;
+    }
   });
 }
 
@@ -563,30 +608,11 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
     socket.emit("playerAction", { type: "releaseShot", shotCharge: p.shotCharge });
   }
 
-  if (myRole !== 1) {
-    // 2P 화면에서도 패킷 도착 전 즉각적인 슛 발사 시각 효과(예측) 적용
-    ball.owner = null;
-    ball.lastShooter = p.id;
-    ball.state = "flying";
-    const hoop = getTargetHoop(p);
-    const dirX = Math.cos(p.angle);
-    const dirY = Math.sin(p.angle);
-    ball.x = p.x + dirX * 16;
-    ball.y = p.y + dirY * 16;
-    ball.z = p.z + 92;
-    const dist = Math.hypot(hoop.x - ball.x, hoop.y - ball.y);
-    const flightTime = Math.max(0.58, Math.min(1.28, 0.52 + dist / 720));
-    ball.vx = (hoop.x - ball.x) / flightTime;
-    ball.vy = (hoop.y - ball.y) / flightTime;
-    ball.vz = (hoop.z - ball.z + 0.5 * 680 * flightTime * flightTime) / flightTime;
-    ballTarget.hasData = true;
-    ballTarget.x = ball.x;
-    ballTarget.y = ball.y;
-    ballTarget.z = ball.z;
-    ballTarget.vx = ball.vx;
-    ballTarget.vy = ball.vy;
-    ballTarget.vz = ball.vz;
-    ballTarget.timeSincePacket = 0;
+  if (myRole !== 1) return;
+  // 1P 서버(방장) 측에서도 이미 공을 뺏겼다면 슛 발사 무효 처리
+  if (ball.owner !== p.id) {
+    p.shooting = false;
+    p.shotReleased = false;
     return;
   }
 
@@ -656,6 +682,15 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
   ball.vy = (aimY - ball.y) / flightTime;
   ball.vz = (hoop.z - ball.z + 0.5 * gravity * flightTime * flightTime) / flightTime;
   ball.currentShotPoints = pointsVal;
+
+  if (socket) {
+    socket.emit("playerAction", {
+      type: "syncShotLaunch",
+      shooter: p.id,
+      x: ball.x, y: ball.y, z: ball.z,
+      vx: ball.vx, vy: ball.vy, vz: ball.vz
+    });
+  }
 }
 
 addEventListener("keydown", (e) => {
@@ -1423,7 +1458,13 @@ function update(dt) {
         if (distToBody < (48 - Math.min(8, strengthDiff * 1.2)) || distToBall < (42 - Math.min(6, strengthDiff * 1.0))) {
           ball.owner = defender.id;
           ball.stealCooldown = 1.1;
+          owner.shooting = false;
+          owner.isFake = false;
+          owner.shotReleased = false;
           shotFeedback = { text: defender.id + "P STEAL! ⚡", color: "#fbbf24", timer: 1.0 };
+          if (socket) {
+            socket.emit("playerAction", { type: "syncSteal", newOwner: defender.id });
+          }
         }
       }
 
