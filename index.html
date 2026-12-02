@@ -563,7 +563,32 @@ function releaseJumpShot(p, fromRemote = false, remoteCharge = null) {
     socket.emit("playerAction", { type: "releaseShot", shotCharge: p.shotCharge });
   }
 
-  if (myRole !== 1) return;
+  if (myRole !== 1) {
+    // 2P 화면에서도 패킷 도착 전 즉각적인 슛 발사 시각 효과(예측) 적용
+    ball.owner = null;
+    ball.lastShooter = p.id;
+    ball.state = "flying";
+    const hoop = getTargetHoop(p);
+    const dirX = Math.cos(p.angle);
+    const dirY = Math.sin(p.angle);
+    ball.x = p.x + dirX * 16;
+    ball.y = p.y + dirY * 16;
+    ball.z = p.z + 92;
+    const dist = Math.hypot(hoop.x - ball.x, hoop.y - ball.y);
+    const flightTime = Math.max(0.58, Math.min(1.28, 0.52 + dist / 720));
+    ball.vx = (hoop.x - ball.x) / flightTime;
+    ball.vy = (hoop.y - ball.y) / flightTime;
+    ball.vz = (hoop.z - ball.z + 0.5 * 680 * flightTime * flightTime) / flightTime;
+    ballTarget.hasData = true;
+    ballTarget.x = ball.x;
+    ballTarget.y = ball.y;
+    ballTarget.z = ball.z;
+    ballTarget.vx = ball.vx;
+    ballTarget.vy = ball.vy;
+    ballTarget.vz = ball.vz;
+    ballTarget.timeSincePacket = 0;
+    return;
+  }
 
   ball.owner = null;
   ball.lastShooter = p.id;
@@ -1269,7 +1294,7 @@ function updateRemoteSmooth(dt) {
     }
   }
 
-  if (myRole !== 1 && ballTarget.hasData) {
+  if (myRole !== 1) {
     ballTarget.timeSincePacket += dt;
     const extrapDt = ballTarget.timeSincePacket < 0.15 ? dt : 0;
 
@@ -1295,7 +1320,7 @@ function updateRemoteSmooth(dt) {
         ball.y = activeOwner.y + dirY * forwardOffset + rightY * sideOffset;
         ball.z = (11 + dribbleBounce * (activeRunning ? 26 : 20)) * (0.65 + 0.35 * crossAmount);
       }
-    } else {
+    } else if (ballTarget.hasData) {
       ballTarget.x += ballTarget.vx * extrapDt;
       ballTarget.y += ballTarget.vy * extrapDt;
       ballTarget.z = Math.max(12, ballTarget.z + ballTarget.vz * extrapDt);
